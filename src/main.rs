@@ -3600,6 +3600,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let p_handle = proyector.as_weak();
                 let sp_guardar = Arc::clone(&segunda_pantalla);
                 let medidor_gc = medidor_win.as_weak();
+                let modo_vivo_gc = Arc::clone(&modo_en_vivo);
+                let bloqueo_gc = Arc::clone(&bloqueo_estilos);
                 ui.on_guardar_canto(move |id, titulo, letra| {
                     let guardado_ok = {
                         let estado = state_clone.lock().unwrap();
@@ -3624,6 +3626,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         let es_canto_activo = titulo_en_panel == titulo.to_string()
                             || titulo_en_panel == titulo_guardado;
                         if es_canto_activo {
+                            // Solo se toca el proyector si hay un canto en vivo; con una imagen,
+                            // video, PDF o versículo en pantalla, el texto quedaría encima.
+                            let canto_en_vivo = !bloqueo_gc.load(Ordering::Acquire)
+                                && modo_vivo_gc.lock().unwrap().as_str() == "cantos";
                             let nuevas_diapos = estado.get_canto_diapositivas(id);
                             let diapos_slint: Vec<DiapositivaUI> =
                                 nuevas_diapos.iter().map(diapositiva_a_ui).collect();
@@ -3668,9 +3674,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 m_inf,
                                 &ui.get_proyeccion_font_family(),
                             );
-                            p.set_texto_proyeccion(texto_nuevo);
-                            p.set_tamano_letra(font_size);
-                            p.set_referencia(SharedString::from(""));
+                            if canto_en_vivo {
+                                p.set_texto_proyeccion(texto_nuevo);
+                                p.set_tamano_letra(font_size);
+                                p.set_referencia(SharedString::from(""));
+                            }
                         }
                     }
                 });

@@ -273,6 +273,56 @@ export component IdentifyWindow inherits Window {
 // ─────────────────────────────────────────────────────────────
 //  APP WINDOW
 // ─────────────────────────────────────────────────────────────
+// Barra de desplazamiento siempre visible. La de Fluent se reduce a 2px sin
+// el ratón encima y casi no se ve sobre las tarjetas.
+component BarraVertical inherits Rectangle {
+    in property <length> alto-visible;
+    in property <length> alto-contenido;
+    in-out property <length> desplazamiento; // content-y del ScrollView (<= 0)
+    property <length> recorrido: max(1px, root.alto-contenido - root.alto-visible);
+    property <length> alto-pulgar: min(root.height, max(36px, root.height * root.alto-visible / max(1px, root.alto-contenido)));
+    property <length> pulgar-y: (root.height - root.alto-pulgar) * (-root.desplazamiento / root.recorrido);
+    width: 12px;
+    visible: root.alto-contenido > root.alto-visible + 1px;
+    border-radius: 6px;
+    background: Theme.surface_list;
+
+    Rectangle {
+        y: root.pulgar-y;
+        height: root.alto-pulgar;
+        border-radius: 6px;
+        background: area.arrastrando ? Theme.accent : (area.has-hover ? Theme.text_secondary : Theme.text_muted);
+    }
+
+    // Un solo TouchArea fijo: mouse-y no cambia de referencia mientras el pulgar se mueve.
+    area := TouchArea {
+        property <bool> arrastrando;
+        property <length> inicio;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                if (self.mouse-y >= root.pulgar-y && self.mouse-y <= root.pulgar-y + root.alto-pulgar) {
+                    self.arrastrando = true;
+                    self.inicio = root.desplazamiento;
+                } else if (self.mouse-y < root.pulgar-y) {
+                    root.desplazamiento = min(0px, root.desplazamiento + root.alto-visible);
+                } else {
+                    root.desplazamiento = max(-root.recorrido, root.desplazamiento - root.alto-visible);
+                }
+            }
+            if (e.kind == PointerEventKind.up) {
+                self.arrastrando = false;
+            }
+        }
+        moved => {
+            if (self.arrastrando) {
+                root.desplazamiento = clamp(
+                    self.inicio - (self.mouse-y - self.pressed-y) * root.recorrido / max(1px, root.height - root.alto-pulgar),
+                    -root.recorrido, 0px);
+            }
+        }
+    }
+}
+
 // Contenedor de ventana emergente: toma el foco al abrirse para que Escape la
 // cierre, también cuando la tecla llega desde un campo de texto interno.
 component CierreConEscape inherits FocusScope {
@@ -1383,7 +1433,10 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     Text { text: ""; color: Theme.text_muted; font-size: 50px; horizontal-alignment: center; }
                                     Text { text: root.elemento_seleccionado == "" ? "SELECCIONA UN ARCHIVO DE LA BIBLIOTECA" : root.elemento_seleccionado; color: Theme.text_empty; font-size: 15px; font-weight: Theme.font_weight_body; horizontal-alignment: center; }
                                 }
-                                if (root.estrofas_actuales.length > 0) : estrofas-scroll := ScrollView {
+                                if (root.estrofas_actuales.length > 0) : Rectangle {
+                                    estrofas-scroll := ScrollView {
+                                    width: parent.width - 18px; height: 100%;
+                                    vertical-scrollbar-policy: always-off;
                                     content-y <=> root.scroll_to_y;
                                     VerticalLayout {
                                         padding: 16px; spacing: 12px;
@@ -1504,6 +1557,13 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                    BarraVertical {
+                                        x: parent.width - 15px; y: 6px; height: parent.height - 12px;
+                                        alto-visible: estrofas-scroll.visible-height;
+                                        alto-contenido: estrofas-scroll.content-height;
+                                        desplazamiento <=> root.scroll_to_y;
                                     }
                                 }
                             }

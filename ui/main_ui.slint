@@ -273,6 +273,21 @@ export component IdentifyWindow inherits Window {
 // ─────────────────────────────────────────────────────────────
 //  APP WINDOW
 // ─────────────────────────────────────────────────────────────
+// Contenedor de ventana emergente: toma el foco al abrirse para que Escape la
+// cierre, también cuando la tecla llega desde un campo de texto interno.
+component CierreConEscape inherits FocusScope {
+    callback cerrar();
+    width: 100%; height: 100%;
+    init => { self.focus(); }
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            root.cerrar();
+            return accept;
+        }
+        return reject;
+    }
+}
+
 export component AppWindow inherits Window {
     callback pegar-texto-canto(string, int, int, bool) -> ResultadoPegado;
     title: "ReadyShow";
@@ -561,6 +576,22 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     callback bible-chapter-selected(int);
 
     public function focus_panel() { panel-focus.focus(); }
+    // Al cerrarse una ventana emergente su foco desaparece: devolverlo al panel
+    // mantiene las flechas para avanzar estrofas y versículos.
+    changed mostrar_personalizar => { if (!self.mostrar_personalizar) { self.focus_panel(); } }
+    changed mostrar_respaldo_online => { if (!self.mostrar_respaldo_online) { self.focus_panel(); } }
+    changed mostrar_acerca_de => { if (!self.mostrar_acerca_de) { self.focus_panel(); } }
+    changed mostrar_selector_color => { if (!self.mostrar_selector_color) { self.focus_panel(); } }
+    changed mostrar_confirmar_eliminar => { if (!self.mostrar_confirmar_eliminar) { self.focus_panel(); } }
+    changed mostrar_formulario => { if (!self.mostrar_formulario) { self.focus_panel(); } }
+    changed mostrar_modal_margenes => { if (!self.mostrar_modal_margenes) { self.focus_panel(); } }
+    changed mostrar_modal_pantallas => { if (!self.mostrar_modal_pantallas) { self.focus_panel(); } }
+    changed mostrar_modal_overlay => { if (!self.mostrar_modal_overlay) { self.focus_panel(); } }
+    changed mostrar_modal_db => { if (!self.mostrar_modal_db) { self.focus_panel(); } }
+    changed mostrar_modal_aviso_ia => { if (!self.mostrar_modal_aviso_ia) { self.focus_panel(); } }
+    changed mostrar_modal_config_ia => { if (!self.mostrar_modal_config_ia) { self.focus_panel(); } }
+    changed mostrar_modal_generar_ia => { if (!self.mostrar_modal_generar_ia) { self.focus_panel(); } }
+    changed mostrar_control_remoto => { if (!self.mostrar_control_remoto) { self.focus_panel(); } }
 
     // ══════════════════════════════════════════════════════════════
     //  LAYOUT PRINCIPAL  (2 columnas: sidebar izquierdo + central)
@@ -1411,8 +1442,8 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                                                 vertical-alignment: center;
                                                             }
                                                             
-                                                            // Botón favorito
-                                                            Rectangle {
+                                                            // Botón favorito: solo para versículos; los cantos se marcan desde la lista.
+                                                            if (root.active-tab == "biblias") : Rectangle {
                                                                 width: 20px; height: 18px;
                                                                 background: transparent;
                                                                 star-fav-touch := TouchArea {
@@ -1798,7 +1829,9 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     // ══════════════════════════════════════════════════════════════
     //  MODAL PERSONALIZACIÓN — diseño minimalista v2
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_personalizar) : Rectangle {
+    if (root.mostrar_personalizar) : CierreConEscape {
+    cerrar => { root.mostrar_personalizar = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         nm-backdrop := TouchArea { clicked => { root.mostrar_personalizar = false; } }
 
@@ -2096,6 +2129,7 @@ Rectangle {
             }
         }
     }
+    }
 
     in-out property <bool> mostrar_menu_configuracion: false;
     changed mostrar_menu_configuracion => {
@@ -2220,7 +2254,9 @@ if (root.mostrar_menu_configuracion) : Rectangle {
 // ══════════════════════════════════════════════════════════════
 //  MENÚ DESPLEGABLE: HERRAMIENTAS (Importar/Exportar)
 // ══════════════════════════════════════════════════════════════
-if (root.mostrar_respaldo_online) : Rectangle {
+if (root.mostrar_respaldo_online) : CierreConEscape {
+    cerrar => { if (!root.respaldo_ocupado) { root.mostrar_respaldo_online = false; } }
+    Rectangle {
     width: 100%; height: 100%; background: Theme.media_overlay;
     TouchArea { clicked => { if (!root.respaldo_ocupado) { root.mostrar_respaldo_online = false; } } }
     Rectangle {
@@ -2255,6 +2291,7 @@ if (root.mostrar_respaldo_online) : Rectangle {
         }
     }
 }
+    }
 
 if (root.mostrar_menu_herramientas) : Rectangle {
     width: 100%; height: 100%; background: transparent;
@@ -2342,7 +2379,9 @@ if (root.mostrar_menu_ayuda) : Rectangle {
 // ══════════════════════════════════════════════════════════════
 //  MODAL: ACERCA DE
 // ══════════════════════════════════════════════════════════════
-if (root.mostrar_acerca_de) : Rectangle {
+if (root.mostrar_acerca_de) : CierreConEscape {
+    cerrar => { root.mostrar_acerca_de = false; }
+    Rectangle {
     width: 100%; height: 100%; background: Theme.overlay;
     TouchArea { clicked => { root.mostrar_acerca_de = false; } }
 
@@ -2440,6 +2479,7 @@ if (root.mostrar_acerca_de) : Rectangle {
         }
     }
 }
+    }
 
 
     // ══════════════════════════════════════════════════════════════
@@ -2470,7 +2510,9 @@ if (root.mostrar_acerca_de) : Rectangle {
     // ══════════════════════════════════════════════════════════════
     //  MODAL SELECTOR DE COLOR (adaptado al tema claro/oscuro)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_selector_color) : Rectangle {
+    if (root.mostrar_selector_color) : CierreConEscape {
+    cerrar => { root.mostrar_selector_color = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         touch-bg-color := TouchArea { clicked => { root.mostrar_selector_color = false; } }
         Rectangle {
@@ -2507,11 +2549,14 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  MODAL CONFIRMACIÓN ELIMINAR (adaptado al tema claro/oscuro)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_confirmar_eliminar) : Rectangle {
+    if (root.mostrar_confirmar_eliminar) : CierreConEscape {
+    cerrar => { root.mostrar_confirmar_eliminar = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         touch-bg-elim := TouchArea { clicked => { root.mostrar_confirmar_eliminar = false; } }
         Rectangle {
@@ -2533,11 +2578,14 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  MODAL FORMULARIO AGREGAR / EDITAR (adaptado al tema claro/oscuro)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_formulario) : Rectangle {
+    if (root.mostrar_formulario) : CierreConEscape {
+    cerrar => { root.mostrar_formulario = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         VerticalLayout {
             alignment: center;
@@ -2583,6 +2631,7 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  MENÚ CONTEXTUAL PDF (adaptado al tema claro/oscuro)
@@ -2610,7 +2659,9 @@ if (root.mostrar_acerca_de) : Rectangle {
 
 
     //  MODAL DE MÁRGENES (adaptado al tema claro/oscuro)
-    if (root.mostrar_modal_margenes) : Rectangle {
+    if (root.mostrar_modal_margenes) : CierreConEscape {
+    cerrar => { root.mostrar_modal_margenes = false; }
+    Rectangle {
         width: 100%; height: 100%;
         background: Theme.overlay; // Capa de atenuación del tema
         TouchArea {} // Para bloquear clics debajo
@@ -2682,16 +2733,20 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  MODAL DE PANTALLAS (mapa visual + identificación)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_modal_pantallas) : Rectangle {
+    if (root.mostrar_modal_pantallas) : CierreConEscape {
+    cerrar => { root.mostrar_modal_pantallas = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         TouchArea { clicked => { root.mostrar_modal_pantallas = false; } }
 
         Rectangle {
-            width: 560px; height: 420px;
+            // La altura sigue al contenido para que los botones queden dentro.
+            width: 560px; height: pantallas-layout.preferred-height;
             background: Theme.surface_popup;
             drop-shadow-color: Theme.shadow;
             drop-shadow-blur: Theme.popup_shadow_blur;
@@ -2700,7 +2755,7 @@ if (root.mostrar_acerca_de) : Rectangle {
             border-width: 0px; border-color: Theme.border_strong;
             TouchArea {} // bloquea el clic hacia el backdrop
 
-            VerticalLayout {
+            pantallas-layout := VerticalLayout {
                 padding: 24px; spacing: 16px;
 
                 HorizontalLayout {
@@ -2829,8 +2884,11 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
-        if (root.mostrar_modal_overlay) : Rectangle {
+        if (root.mostrar_modal_overlay) : CierreConEscape {
+    cerrar => { root.mostrar_modal_overlay = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         TouchArea { clicked => { root.mostrar_modal_overlay = false; } }
 
@@ -2958,6 +3016,7 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     
 
@@ -3061,7 +3120,9 @@ if (root.mostrar_acerca_de) : Rectangle {
     // ══════════════════════════════════════════════════════════════
     //  MODAL: IMPORTAR / EXPORTAR BASES DE DATOS
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_modal_db) : Rectangle {
+    if (root.mostrar_modal_db) : CierreConEscape {
+    cerrar => { root.mostrar_modal_db = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         TouchArea { clicked => { root.mostrar_modal_db = false; } }
 
@@ -3203,6 +3264,7 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  OVERLAY DE OSCURECIMIENTO: IMPORTANDO Y OPTIMIZANDO DB
@@ -3232,7 +3294,9 @@ if (root.mostrar_acerca_de) : Rectangle {
     // ══════════════════════════════════════════════════════════════
     //  MODAL: AVISO IA (API KEY NO CONFIGURADA)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_modal_aviso_ia) : Rectangle {
+    if (root.mostrar_modal_aviso_ia) : CierreConEscape {
+    cerrar => { root.mostrar_modal_aviso_ia = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         TouchArea { clicked => { root.mostrar_modal_aviso_ia = false; } }
 
@@ -3298,11 +3362,14 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  MODAL: CONFIGURACIÓN IA (API KEY DE GEMINI)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_modal_config_ia) : Rectangle {
+    if (root.mostrar_modal_config_ia) : CierreConEscape {
+    cerrar => { root.mostrar_modal_config_ia = false; }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         TouchArea { clicked => { root.mostrar_modal_config_ia = false; } }
 
@@ -3389,11 +3456,14 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
     // ══════════════════════════════════════════════════════════════
     //  MODAL: GENERADOR DE IMÁGENES IA (GEMINI)
     // ══════════════════════════════════════════════════════════════
-    if (root.mostrar_modal_generar_ia) : Rectangle {
+    if (root.mostrar_modal_generar_ia) : CierreConEscape {
+    cerrar => { if (!root.ia_generando) { root.mostrar_modal_generar_ia = false; } }
+    Rectangle {
         width: 100%; height: 100%; background: Theme.overlay;
         TouchArea { 
             clicked => { 
@@ -3596,8 +3666,11 @@ if (root.mostrar_acerca_de) : Rectangle {
             }
         }
     }
+    }
 
-    if (root.mostrar_control_remoto) : Rectangle {
+    if (root.mostrar_control_remoto) : CierreConEscape {
+    cerrar => { root.mostrar_control_remoto = false; }
+    Rectangle {
         width: 100%; height: 100%; background: #00000099;
         TouchArea { clicked => { root.mostrar_control_remoto = false; } }
         Rectangle {
@@ -3624,5 +3697,6 @@ if (root.mostrar_acerca_de) : Rectangle {
                 }
             }
         }
+    }
     }
 }

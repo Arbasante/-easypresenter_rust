@@ -488,7 +488,8 @@ const NOMBRES_LIBROS: [&str; 66] = [
 //        varios milisegundos de CPU; ahora es cero.
 // ---------------------------------------------------------------------------
 static RE_BUSQUEDA: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(.*?)\s+(\d+)(?:\s+(\d+))?\s*$").unwrap());
+    // Acepta "juan 3", "juan 3 16" y "juan 3:16" (con o sin espacios junto a ':').
+    LazyLock::new(|| Regex::new(r"^\s*(.*?)\s+(\d+)(?:(?:\s*:\s*|\s+)(\d+))?\s*$").unwrap());
 static RE_FAV: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?)\s+(\d+)\s*[: ]\s*(\d+)$").unwrap());
 
@@ -2099,6 +2100,9 @@ impl NativeVideoPlayer {
                 &gst::Caps::builder("video/x-raw")
                     .field("format", "RGBA")
                     .field("width", resolucion_fondo_proyeccion() as i32)
+                    // Sin PAR 1/1, videoscale conserva el ancho pedido y compensa
+                    // con píxeles no cuadrados, que Slint dibuja aplastados.
+                    .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
                     .build(),
             )
             .build()
@@ -6519,6 +6523,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let cb_lib = Arc::clone(&current_biblia_libro);
                 let cb_cap = Arc::clone(&current_biblia_capitulo);
                 ui.on_toggle_favorito_estrofa(move |referencia, texto| {
+                    // Solo se guardan versículos ("Libro cap:vers"); una estrofa de canto
+                    // terminaría en favoritos de Biblia con una referencia inválida.
+                    if !RE_FAV.is_match(&referencia) {
+                        return;
+                    }
                     let ui = ui_h.unwrap();
                     {
                         state
@@ -7055,5 +7064,38 @@ mod memory_integration_tests {
                 .height,
             240
         );
+    }
+}
+
+#[cfg(test)]
+mod busqueda_biblica_tests {
+    use super::RE_BUSQUEDA;
+
+    fn partes(q: &str) -> Option<(String, String, Option<String>)> {
+        RE_BUSQUEDA.captures(q).map(|c| {
+            (
+                c[1].to_string(),
+                c[2].to_string(),
+                c.get(3).map(|m| m.as_str().to_string()),
+            )
+        })
+    }
+
+    #[test]
+    fn busqueda_acepta_dos_puntos_y_espacio() {
+        let esperado = Some(("juan".into(), "3".into(), Some("16".into())));
+        assert_eq!(partes("juan 3:16"), esperado);
+        assert_eq!(partes("juan 3 16"), esperado);
+        assert_eq!(partes("juan 3 : 16"), esperado);
+    }
+
+    #[test]
+    fn busqueda_con_libro_numerado_y_solo_capitulo() {
+        assert_eq!(
+            partes("1 juan 3:16"),
+            Some(("1 juan".into(), "3".into(), Some("16".into())))
+        );
+        assert_eq!(partes("juan 3"), Some(("juan".into(), "3".into(), None)));
+        assert_eq!(partes("juan 316"), Some(("juan".into(), "316".into(), None)));
     }
 }

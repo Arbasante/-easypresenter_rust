@@ -38,9 +38,17 @@ jobs:
         run: |
           sudo apt-get update
 
+          # The runner ships LLVM's libunwind-NN-dev, which conflicts with the
+          # libunwind-dev that libgstreamer1.0-dev needs on Ubuntu 22.04.
+          conflicts=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'libunwind-*-dev' 2>/dev/null | awk '$1 == "ii" { print $2 }' || true)
+          if [ -n "$conflicts" ]; then
+            sudo apt-get remove -y $conflicts
+          fi
+
           sudo apt-get install -y \
             build-essential \
             pkg-config \
+            libunwind-dev \
             libglib2.0-dev \
             libfontconfig1-dev \
             libxkbcommon-dev \

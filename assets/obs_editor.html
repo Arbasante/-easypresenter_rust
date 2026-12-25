@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReadyShow · Editor OBS</title>
+<link rel="stylesheet" href="/comun.css">
+<style>
+body { min-height:100vh; display:flex; flex-direction:column; }
+header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 10px; background:var(--s); border-bottom:1px solid var(--b); }
+header nav { display:flex; flex-wrap:wrap; gap:4px; flex:1 1 auto; }
+nav button[aria-pressed=true], .par button[aria-pressed=true] { background:#1b6fb5; border-color:#1b6fb5; color:#fff; }
+main { flex:1; display:grid; grid-template-columns:240px minmax(0,1fr) 300px; gap:10px; padding:10px; align-items:start; }
+@media (max-width:900px) { main { grid-template-columns:minmax(0,1fr); } #centro { order:-1; } }
+.par { display:flex; gap:4px; margin:6px 0; }
+.par button { flex:1; }
+.lienzo { position:relative; width:100%; aspect-ratio:16/9; border-radius:6px; overflow:hidden; background:repeating-conic-gradient(#59626c 0 25%,#454d56 0 50%) 0 0/24px 24px; }
+.lienzo iframe { position:absolute; inset:0; width:100%; height:100%; border:0; pointer-events:none; color-scheme:normal; }
+#mano { position:absolute; inset:0; touch-action:none; }
+#mano.mueve { cursor:grab; }
+#mano.mueve:active { cursor:grabbing; }
+#marco { position:absolute; border:2px dashed var(--a); border-radius:4px; pointer-events:none; }
+#envio { font-size:15px; font-weight:600; padding:9px 18px; }
+#fondos { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.fondo { position:relative; padding:0; aspect-ratio:16/9; overflow:hidden; background:var(--c) center/cover no-repeat; font-size:12px; }
+.fondo[aria-pressed=true] { outline:3px solid var(--a); }
+.fondo img { width:100%; height:100%; object-fit:cover; display:block; }
+.fondo span { position:absolute; left:0; right:0; bottom:0; padding:2px 5px; background:#000a; color:#fff; font-size:11px; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#lista-rotulos button { display:block; width:100%; text-align:left; margin:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#ajustes h3, .sub { font-size:12px; color:var(--m); text-transform:uppercase; letter-spacing:.05em; margin:14px 0 0; }
+#ajustes h3:first-child { margin-top:0; }
+.nota { color:var(--m); font-size:12px; margin:6px 0; }
+.disenos { display:flex; flex-wrap:wrap; gap:5px; }
+textarea { width:100%; min-height:110px; resize:vertical; }
+#aire .lienzo { max-width:420px; }
+#aire { display:grid; grid-template-columns:minmax(0,420px) minmax(180px,1fr); gap:12px; margin-top:10px; }
+@media (max-width:640px) { #aire { grid-template-columns:minmax(0,1fr); } }
+#aire .fila button { flex:1 1 90px; }
+dialog { background:var(--s); color:var(--t); border:1px solid var(--b); border-radius:10px; text-align:center; max-width:340px; }
+dialog::backdrop { background:#000a; }
+dialog img { width:260px; height:260px; display:block; margin:10px auto; }
+</style>
+</head>
+<body>
+<div id="caida" role="alert" hidden></div>
+<header>
+  <nav aria-label="Editores">
+    <button data-ver="banner">Banner</button><button data-ver="rotulos">Rótulos</button><button data-ver="cuenta">Cuenta atrás</button><button data-ver="cortinilla">Cortinilla</button>
+  </nav>
+  <button id="ver-qr">Celular (QR)</button><button id="ver-panel">Panel de control</button>
+</header>
+<main id="todo" hidden>
+  <section id="izquierda">
+    <div data-de="banner">
+      <h2>Fondo del banner</h2>
+      <div class="par"><button data-tipo="0">Imágenes</button><button data-tipo="1">Videos</button></div>
+      <div id="fondos"></div>
+      <div class="fila"><button id="pag-antes" aria-label="Página anterior">◀</button><span class="crece nota" id="pagina" style="text-align:center"></span><button id="pag-luego" aria-label="Página siguiente">▶</button></div>
+      <div class="fila"><button id="fondo-nuevo" class="crece azul">+ Agregar fondo</button><button id="fondo-borrar" hidden>Borrar</button></div>
+      <p class="nota">Salen también los fondos que ya tienes en Biblias y Cantos.</p>
+      <h3 class="sub">Efecto</h3>
+      <div class="campos" id="campos-efecto"></div>
+    </div>
+    <div data-de="rotulos">
+      <h2>Rótulos</h2>
+      <div id="lista-rotulos"></div>
+      <div class="fila"><input id="rotulo-nuevo" class="crece" maxlength="40" placeholder="Nombre del nuevo" aria-label="Nombre del rótulo nuevo"><button id="rotulo-crear">+</button></div>
+      <h3 class="sub">Franja de fondo</h3>
+      <div class="fila"><button data-subir="franja" class="crece">Elegir imagen</button><button data-quitar="franja">Quitar</button></div>
+    </div>
+    <div data-de="cuenta">
+      <h2>Cuenta atrás</h2>
+      <div class="fila"><button id="cuenta" class="crece">Iniciar</button></div>
+      <p class="nota">Arrástrala en la vista previa para colocarla. Mientras cuenta, el banner y los rótulos se ocultan.</p>
+    </div>
+    <div data-de="cortinilla">
+      <h2>Cortinilla</h2>
+      <div class="fila"><button id="probar" class="crece azul">Probar aquí</button></div>
+      <p class="nota">La prueba solo se ve en esta vista previa.</p>
+      <h3 class="sub">Logo</h3>
+      <div class="fila"><button data-subir="logo" class="crece">Elegir imagen</button><button data-quitar="logo">Quitar</button></div>
+    </div>
+  </section>
+
+  <section id="centro">
+    <div class="fila">
+      <h2 class="crece" style="margin:0">Vista previa <small id="cambios"></small></h2>
+      <button id="descartar">Descartar</button><button id="envio" class="azul">Enviar a OBS</button>
+    </div>
+    <div class="lienzo" id="previa"><iframe title="Vista previa del borrador" src="/unificada?editor"></iframe><div id="mano" tabindex="0" aria-label="Vista previa. Arrastra para mover, o usa las flechas."></div><div id="marco" hidden></div></div>
+    <div data-de="banner">
+      <div class="par"><button data-para="0">Biblia</button><button data-para="1">Cantos</button></div>
+      <label class="fila"><input type="checkbox" id="aparte">Los cantos tienen su propio diseño</label>
+      <div class="fila"><label for="ejemplo">Texto de prueba</label><select id="ejemplo" class="crece"><option value="corto">Corto</option><option value="largo">Largo</option><option value="ahora">Lo que se proyecta ahora</option></select></div>
+      <h3 class="sub">Diseños listos</h3>
+      <div class="disenos" id="disenos"></div>
+    </div>
+    <p class="nota" data-de="rotulos">Arrastra los rótulos con el ratón o el dedo para colocarlos. Con las flechas del teclado se mueven poco a poco.</p>
+    <div id="aire">
+      <div><h3 class="sub" style="margin-top:0">Al aire ahora</h3><div class="lienzo"><iframe title="Lo que ve OBS ahora" src="/unificada"></iframe></div></div>
+      <div><div class="fila"><button id="auto">Automático</button><button id="capa-banner">Banner</button><button id="capa-rotulos">Rótulos</button></div>
+        <p class="nota" id="ahora"></p></div>
+    </div>
+  </section>
+
+  <section id="ajustes"><div id="campos"></div>
+    <div data-de="rotulos" id="rotulo-extra">
+      <h3>Lista de nombres</h3><textarea id="nombres" aria-label="Lista de nombres" placeholder="Un nombre por línea&#10;Pastor | Andrés Gómez"></textarea>
+      <div class="fila"><button id="rotulo-borrar" class="crece">Borrar rótulo</button></div>
+    </div>
+    <div class="fila"><button id="fabrica" class="crece">Valores por defecto</button></div>
+  </section>
+</main>
+<dialog id="qr"><h2>Manejar OBS desde el celular</h2><img alt="Código QR del panel de control"><p class="nota">Conecta el celular a la misma red Wi-Fi y apunta con la cámara. El código incluye la clave: compártelo solo con quien deba manejar OBS.</p><form method="dialog"><button class="azul">Cerrar</button></form></dialog>
+<div id="aviso" role="status" hidden></div>
+<input type="file" id="archivo" hidden>
+<script src="/comun.js"></script>
+<script>
+'use strict';
+const GRUPOS = {
+  banner:[['Banner', [['posicion','Posición','lista',POS],['alto','Alto (abajo/arriba)','num',8,60,1],['ancho','Ancho (lateral)','num',15,70,1],['margen','Separación','num',0,30,1],
+      ['color_fondo','Color','color'],['opacidad','Opacidad','num',0,1,.05],['difuminado','Difuminar borde','si']]],
+    ['Imagen o video', [['oscurecer','Oscurecer','num',0,1,.05],['desenfoque','Desenfoque','num',0,40,1]]],
+    ['Texto', [['fuente','Letra','lista'],['tamano','Tamaño máximo','num',16,200,2],['color_texto','Texto','color'],['color_referencia','Cita','color'],['negrita','Negrita','si'],['cursiva','Cursiva','si'],
+      ['mayusculas','Mayúsculas','si'],['sombra','Sombra','si'],['interlineado','Espacio entre líneas','num',.9,2,.02],['desplazar','Subir/bajar','num',-200,200,2]]],
+    ['Entrada', [['animacion','Animación','lista',[['subir','Deslizar'],['fundido','Fundido'],['barrido','Barrido']]],['transicion_ms','Duración (ms)','num',0,2000,50]]]],
+  rotulos:[['Rótulo', CAMPOS.rotulo]], cuenta:[['Cuenta atrás', CAMPOS.cuenta]], cortinilla:[['Cortinilla', CAMPOS.cortinilla]],
+};
+const EFECTO = [['efecto','Tipo','lista',[['ninguno','Ninguno'],['particulas','Partículas'],['luces','Luces']]],['efecto_color','Color','color'],['efecto_opacidad','Opacidad','num',0,1,.05],['efecto_velocidad','Velocidad','num',0,1,.05],['efecto_cantidad','Cantidad','num',0,1,.05]];
+const FABRICA = {
+  banner:{posicion:'abajo',alto:24,ancho:34,margen:0,color_fondo:'#0b1a2b',opacidad:.85,difuminado:false,color_texto:'#ffffff',color_referencia:'#ffd166',tamano:54,fuente:'Segoe UI',negrita:true,mayusculas:false,animacion:'subir',transicion_ms:400,
+    medio:'',oscurecer:.45,desenfoque:0,cursiva:false,sombra:true,interlineado:1.22,desplazar:0,efecto:'ninguno',efecto_color:'#fff3b0',efecto_opacidad:.45,efecto_velocidad:.5,efecto_cantidad:.5},
+  rotulos:{x:5,y:78,tamano:48,color:'#ffffff',color_fondo:'#0b1a2b',opacidad:.85,fuente:'Segoe UI',negrita:true},
+  cuenta:{etiqueta:'EMPEZAMOS EN',minutos:10,color:'#ffffff',tamano:150,x:50,y:50},
+  cortinilla:{estilo:'barrido',color1:'#0b1a2b',color2:'#1b79cc',color_texto:'#ffffff',texto:'',entrada_ms:600,salida_ms:600,con_escenas:false},
+};
+// Cada diseño cambia la forma y los colores; el fondo elegido se conserva.
+const DISENOS = {
+  'Clásico':{posicion:'abajo',alto:24,margen:0,color_fondo:'#0b1a2b',opacidad:.85,difuminado:false,color_texto:'#ffffff',color_referencia:'#ffd166'},
+  'Degradado':{posicion:'abajo',alto:34,margen:0,color_fondo:'#000000',opacidad:.9,difuminado:true,color_texto:'#ffffff',color_referencia:'#ffd166'},
+  'Claro':{posicion:'abajo',alto:22,margen:0,color_fondo:'#ffffff',opacidad:.92,difuminado:false,color_texto:'#14202e',color_referencia:'#0b69b7',sombra:false},
+  'Solo texto':{posicion:'abajo',alto:28,margen:3,opacidad:0,difuminado:false,color_texto:'#ffffff',color_referencia:'#ffd166',sombra:true},
+  'Lateral':{posicion:'derecha',ancho:34,margen:0,color_fondo:'#0b1a2b',opacidad:.88,difuminado:false,color_texto:'#ffffff',color_referencia:'#ffd166'},
+  'Lateral suave':{posicion:'izquierda',ancho:45,margen:0,color_fondo:'#000000',opacidad:.85,difuminado:true,color_texto:'#ffffff',color_referencia:'#ffd166'},
+};
+const TEXTOS = {
+  corto:[['Jehová es mi pastor; nada me faltará.','Salmos 23:1  |  Ejemplo'], ['Santo, Santo, Santo\nSeñor omnipotente\nSiempre el labio mío\nLoores te dará','']],
+  largo:[['Aunque ande en valle de sombra de muerte, no temeré mal alguno; porque tú estarás conmigo: tu vara y tu cayado me infundirán aliento. Aderezarás mesa delante de mí, en presencia de mis angustiadores: ungiste mi cabeza con aceite: mi copa está rebosando.','Salmos 23:4-5  |  Ejemplo'],
+    ['Santo, Santo, Santo\nEn numeroso coro\nSantos escogidos te adoran sin cesar\nDe alegría llenos\nY sus coronas de oro\nRinden ante el trono y el cristalino mar','']],
+};
+
+let estado = null, ver = 'banner', cantos = false, elegido = 0, fondos = [], tipo = 1, hoja = 0, listo = false, probando = false, avisado = '';
+const borrador = {}, sucio = new Set();
+const ZONAS = ['banner','banner_cantos','rotulos','cuenta','cortinilla'];
+const zona = () => ver === 'banner' && cantos ? 'banner_cantos' : ver;
+const actual = () => ver === 'rotulos' ? borrador.rotulos[elegido] : borrador[zona()];
+const marcar = (e, si, clase) => { e.setAttribute('aria-pressed', si); if (clase) e.classList.toggle(clase, si); };
+
+async function orden(accion, datos = {}) {
+  try { await api('/api/accion', {method:'POST', body:JSON.stringify({accion, ...datos})}); return true; }
+  catch (e) { aviso(e.message); return false; }
+}
+
+// ── Vista previa ─────────────────────────────────────────────────
+const marco = $('previa').querySelector('iframe');
+const muestra = r => r.al_aire || r.texto_defecto || (r.lista[0] || '').replace(/\s*\|\s*/, ' ') || r.nombre;
+function previa() {
+  if (!listo || !estado) return;
+  const e = $('ejemplo').value, s = estado.salida;
+  const [texto, referencia] = ver !== 'banner' ? ['', ''] : e === 'ahora' && estado.texto ? [estado.texto, estado.referencia] : (TEXTOS[e] || TEXTOS.corto)[+cantos];
+  marco.contentWindow.postMessage({salida:{texto, referencia, video_activo:false, ver_banner:ver === 'banner', ver_rotulos:ver === 'rotulos', banner:borrador[zona()] && ver === 'banner' ? borrador[zona()] : borrador.banner,
+    rotulos:borrador.rotulos.map(r => ({...r, texto:muestra(r), restante_ms:0})), cuenta:{...borrador.cuenta, restante_ms:ver === 'cuenta' ? borrador.cuenta.minutos * 60000 : 0},
+    cortinilla:{...borrador.cortinilla, activa:probando}, franja:s.franja, logo:s.logo}}, location.origin);
+  requestAnimationFrame(enmarcar);
+}
+const piezas = () => { const d = marco.contentDocument; return ver === 'rotulos' ? [...d.querySelectorAll('.rotulo')] : ver === 'cuenta' ? [d.getElementById('cuenta')] : []; };
+function enmarcar() {
+  const p = piezas()[ver === 'cuenta' ? 0 : elegido], m = $('marco');
+  $('mano').classList.toggle('mueve', ver === 'rotulos' || ver === 'cuenta');
+  m.hidden = !p; if (!p) return;
+  const r = p.getBoundingClientRect(); Object.assign(m.style, {left:r.left - 3 + 'px', top:r.top - 3 + 'px', width:r.width + 6 + 'px', height:r.height + 6 + 'px'});
+}
+addEventListener('resize', () => setTimeout(enmarcar, 60));
+addEventListener('message', e => {
+  if (e.origin !== location.origin || e.source !== marco.contentWindow) return;
+  if (e.data.listo) { listo = true; previa(); }
+  if (e.data.fallo && e.data.fallo !== avisado) { avisado = e.data.fallo; aviso('Ese fondo no se puede mostrar en un navegador. Usa MP4 (H.264), WebM o una imagen.'); }
+});
+function mover(x, y) {
+  const a = actual(), max = ver === 'cuenta' ? 100 : 95;
+  a.x = Math.round(Math.min(max, Math.max(0, x)) * 10) / 10; a.y = Math.round(Math.min(max, Math.max(0, y)) * 10) / 10;
+  tocar(); if (ver !== 'cuenta') { const p = piezas()[elegido]; if (p) p.style.left = a.x + 'vw'; }
+}
+let agarre = null;
+$('mano').onpointerdown = e => {
+  const c = $('mano').getBoundingClientRect(), x = e.clientX - c.left, y = e.clientY - c.top;
+  const i = piezas().findLastIndex(p => { const r = p.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+  if (i < 0) return;
+  if (ver === 'rotulos' && i !== elegido) { elegido = i; pintarFormulario(); pintarLista(); }
+  agarre = {x:e.clientX, y:e.clientY, ax:actual().x, ay:actual().y, c}; $('mano').setPointerCapture(e.pointerId); enmarcar();
+};
+$('mano').onpointermove = e => { if (agarre) mover(agarre.ax + (e.clientX - agarre.x) / agarre.c.width * 100, agarre.ay + (e.clientY - agarre.y) / agarre.c.height * 100); };
+$('mano').onpointerup = $('mano').onpointercancel = () => { if (agarre) { agarre = null; pintarFormulario(); } };
+$('mano').onkeydown = e => {
+  const d = {ArrowLeft:[-.5,0], ArrowRight:[.5,0], ArrowUp:[0,-.5], ArrowDown:[0,.5]}[e.key];
+  if (!d || !piezas().length || !actual()) return;
+  e.preventDefault(); mover(actual().x + d[0], actual().y + d[1]); pintarFormulario();
+};
+
+// ── Borrador ─────────────────────────────────────────────────────
+function tocar() { sucio.add(zona()); pintarCambios(); previa(); }
+function pintarCambios() {
+  const hay = sucio.has(zona());
+  $('cambios').textContent = hay ? '· cambios sin enviar' : '· igual que en OBS';
+  $('envio').disabled = $('descartar').disabled = !hay;
+}
+function pintarFormulario() {
+  const a = actual(), caja = $('campos');
+  caja.replaceChildren();
+  $('rotulo-extra').hidden = ver !== 'rotulos' || !a; $('fabrica').hidden = !a;
+  if (!a) return;
+  const cambio = d => { Object.assign(a, d); tocar(); if (ver === 'rotulos') pintarLista(); };
+  for (const [titulo, campos] of GRUPOS[ver]) {
+    const c = nuevo('div', {className:'campos'}); caja.append(nuevo('h3', {textContent:titulo}), c);
+    formulario(c, campos, a, cambio, 0);
+  }
+  if (ver === 'banner') formulario($('campos-efecto'), EFECTO, a, cambio, 0);
+  if (ver === 'rotulos') $('nombres').value = a.lista.join('\n');
+}
+$('nombres').oninput = () => { actual().lista = $('nombres').value.split('\n').map(l => l.trim()).filter(Boolean); tocar(); };
+$('fabrica').onclick = () => { Object.assign(actual(), FABRICA[ver]); tocar(); pintarFormulario(); pintarFondos(); };
+$('descartar').onclick = () => { sucio.delete(zona()); recoger(); pintarTodo(); };
+$('envio').onclick = async () => {
+  const z = zona(); let bien = true;
+  $('envio').disabled = true;
+  if (z === 'rotulos') for (const [indice, ajustes] of borrador.rotulos.entries()) bien = bien && await orden('rotulo_guardar', {indice, ajustes});
+  else if (ver === 'banner') bien = await orden('banner', {ajustes:borrador[z], cantos});
+  else bien = await orden(z, {ajustes:borrador[z]});
+  if (bien) { sucio.delete(z); aviso('Enviado a OBS'); await leer().catch(() => {}); }
+  pintarCambios();
+};
+addEventListener('beforeunload', e => { if (sucio.size) e.preventDefault(); });
+
+// ── Fondos ───────────────────────────────────────────────────────
+const POR_HOJA = 7, cuadros = new Map(); let cola = Promise.resolve();
+// Los videos se miran de uno en uno y se sueltan: abrirlos todos a la vez ahogaría el equipo.
+function cuadro(id) {
+  if (!cuadros.has(id)) cuadros.set(id, cola = cola.then(() => new Promise(fin => {
+    const v = nuevo('video', {muted:true, preload:'auto'}), acabar = u => { clearTimeout(reloj); v.removeAttribute('src'); v.load(); fin(u); };
+    const reloj = setTimeout(() => acabar(''), 6000);
+    v.onerror = () => v.getAttribute('src') && acabar('');
+    v.onloadedmetadata = () => v.currentTime = Math.min(1, v.duration / 2 || 0);
+    v.onseeked = () => { const c = nuevo('canvas', {width:224, height:126}); c.getContext('2d').drawImage(v, 0, 0, 224, 126); acabar(c.toDataURL('image/jpeg', .7)); };
+    v.src = '/medio/' + id;
+  })));
+  return cuadros.get(id);
+}
+function pintarFondos() {
+  if (ver !== 'banner' || !actual()) return;
+  const lista = fondos.filter(f => f.video === !!tipo), hojas = Math.max(1, Math.ceil(lista.length / POR_HOJA)), usado = actual().medio;
+  hoja = Math.min(hoja, hojas - 1);
+  document.querySelectorAll('[data-tipo]').forEach(b => marcar(b, +b.dataset.tipo === tipo));
+  const poner = id => { actual().medio = id; avisado = ''; tocar(); pintarFondos(); };
+  const nada = nuevo('button', {className:'fondo', textContent:'Ninguno', onclick:() => poner('')}); marcar(nada, !usado);
+  $('fondos').replaceChildren(nada, ...lista.slice(hoja * POR_HOJA, (hoja + 1) * POR_HOJA).map(f => {
+    const b = nuevo('button', {className:'fondo', title:f.nombre, onclick:() => poner(f.id)}, nuevo('span', {textContent:f.nombre}));
+    if (f.video) cuadro(f.id).then(u => { if (u) b.style.backgroundImage = `url(${u})`; }); else b.prepend(nuevo('img', {alt:'', src:'/medio/' + f.id}));
+    marcar(b, f.id === usado); return b;
+  }));
+  $('pagina').textContent = `${hoja + 1} de ${hojas} · ${lista.length} ${tipo ? 'videos' : 'imágenes'}`;
+  $('pag-antes').disabled = !hoja; $('pag-luego').disabled = hoja >= hojas - 1;
+  $('fondo-borrar').hidden = !fondos.some(f => f.id === usado && f.propio);
+}
+const leerFondos = async () => { fondos = await (await api('/api/fondos')).json(); };
+document.querySelectorAll('[data-tipo]').forEach(b => b.onclick = () => { tipo = +b.dataset.tipo; hoja = 0; pintarFondos(); });
+$('pag-antes').onclick = () => { hoja--; pintarFondos(); }; $('pag-luego').onclick = () => { hoja++; pintarFondos(); };
+$('fondo-nuevo').onclick = () => elegir('image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,.mov,.mkv', async f => {
+  const b = $('fondo-nuevo'); b.disabled = true; b.textContent = 'Guardando…';
+  try {
+    const id = await (await api('/api/fondo', {method:'POST', body:f, headers:{'X-Nombre':encodeURIComponent(f.name)}})).text();
+    await leerFondos(); const n = fondos.find(x => x.id === id);
+    tipo = +n.video; hoja = Math.floor(fondos.filter(x => x.video === n.video).indexOf(n) / POR_HOJA);
+    actual().medio = id; tocar(); pintarFondos(); aviso('Fondo agregado');
+  } catch (e) { aviso(e.message); }
+  b.disabled = false; b.textContent = '+ Agregar fondo';
+});
+$('fondo-borrar').onclick = e => confirmar(e.target, async () => {
+  e.target.textContent = 'Borrar';
+  if (await orden('quitar_fondo', {id:actual().medio})) { actual().medio = ''; tocar(); await leerFondos().catch(() => {}); }
+  pintarFondos();
+});
+$('disenos').append(...Object.entries(DISENOS).map(([t, d]) => nuevo('button', {textContent:t, onclick:() => { Object.assign(actual(), {sombra:true}, d); tocar(); pintarFormulario(); }})));
+
+// ── Rótulos, cuenta y cortinilla ─────────────────────────────────
+function pintarLista() {
+  $('lista-rotulos').replaceChildren(...borrador.rotulos.map((r, i) => { const b = nuevo('button', {textContent:r.nombre + ' — ' + muestra(r), onclick:() => { elegido = i; pintarLista(); pintarFormulario(); enmarcar(); }}); b.classList.toggle('azul', i === elegido); return b; }));
+}
+// Crear o borrar cambia los números de los demás: antes se envía lo pendiente.
+async function rotulos(accion, datos) {
+  if (sucio.has('rotulos')) return aviso('Primero envía o descarta los cambios de los rótulos.');
+  if (await orden(accion, datos)) { await leer().catch(() => {}); return true; }
+}
+$('rotulo-crear').onclick = async () => { const nombre = $('rotulo-nuevo').value.trim(); if (nombre && await rotulos('rotulo_nuevo', {nombre})) { $('rotulo-nuevo').value = ''; elegido = borrador.rotulos.length - 1; pintarTodo(); } };
+$('rotulo-borrar').onclick = e => confirmar(e.target, async () => { e.target.textContent = 'Borrar rótulo'; if (await rotulos('rotulo_borrar', {indice:elegido})) { elegido = 0; pintarTodo(); } });
+$('cuenta').onclick = async () => { if (!estado.salida.cuenta.restante_ms && sucio.has('cuenta')) return aviso('Primero envía los cambios a OBS.'); await orden(estado.salida.cuenta.restante_ms ? 'cuenta_parar' : 'cuenta_iniciar'); leer().catch(() => {}); };
+$('probar').onclick = async () => {
+  if (probando) return;
+  probando = true; $('probar').disabled = true; previa(); await pausa(borrador.cortinilla.entrada_ms + 900);
+  probando = false; previa(); await pausa(borrador.cortinilla.salida_ms + 100); $('probar').disabled = false;
+};
+document.querySelectorAll('[data-subir]').forEach(b => b.onclick = () => elegir('image/png,image/jpeg,image/webp', async f => {
+  if (f.size > 10 * 1024 * 1024) return aviso('La imagen supera los 10 MB.');
+  try { await api('/api/imagen/' + b.dataset.subir, {method:'POST', body:f}); await leer(); previa(); aviso('Imagen guardada'); } catch (e) { aviso(e.message); }
+}));
+document.querySelectorAll('[data-quitar]').forEach(b => b.onclick = async () => { await orden('quitar_imagen', {tipo:b.dataset.quitar}); await leer().catch(() => {}); previa(); });
+
+// ── Al aire ──────────────────────────────────────────────────────
+$('auto').onclick = async () => { await orden('automatico', {valor:!estado.ajustes.automatico}); leer().catch(() => {}); };
+for (const [id, capa, otra] of [['capa-banner','banner','rotulos'],['capa-rotulos','rotulos','banner']]) $(id).onclick = async () => {
+  const s = estado.salida;
+  if (estado.ajustes.automatico) await orden('capa', {capa:otra, valor:s['ver_' + otra]});
+  await orden('capa', {capa, valor:!s['ver_' + capa]}); leer().catch(() => {});
+};
+$('aparte').onchange = async () => {
+  const valor = $('aparte').checked;
+  if (await orden('cantos_aparte', {valor})) { if (!valor) { cantos = false; sucio.delete('banner_cantos'); } await leer().catch(() => {}); }
+  pintarTodo();
+};
+document.querySelectorAll('[data-para]').forEach(b => b.onclick = () => {
+  const si = b.dataset.para === '1';
+  if (si && !estado.ajustes.cantos_aparte) return aviso('Marca «Los cantos tienen su propio diseño» para editarlo aparte.');
+  cantos = si; pintarTodo();
+});
+$('ejemplo').onchange = previa;
+
+// ── Estado ───────────────────────────────────────────────────────
+function recoger() { for (const z of ZONAS) if (!sucio.has(z)) borrador[z] = structuredClone(estado.ajustes[z]); elegido = Math.max(0, Math.min(elegido, borrador.rotulos.length - 1)); }
+function pintarTodo() {
+  document.querySelectorAll('[data-ver]').forEach(b => marcar(b, b.dataset.ver === ver));
+  document.querySelectorAll('[data-de]').forEach(e => e.hidden = e.dataset.de !== ver);
+  document.querySelectorAll('[data-para]').forEach(b => marcar(b, (b.dataset.para === '1') === cantos));
+  $('aparte').checked = estado.ajustes.cantos_aparte;
+  pintarFormulario(); pintarFondos(); pintarLista(); pintarCambios(); previa();
+}
+let firma = '';
+function mostrar(e) {
+  const primera = !estado; estado = e; fuentes = e.fuentes; $('todo').hidden = false; $('caida').hidden = true;
+  const s = e.salida, seg = Math.ceil(s.cuenta.restante_ms / 1000);
+  marcar($('auto'), e.ajustes.automatico, 'si'); marcar($('capa-banner'), s.ver_banner, 'aire'); marcar($('capa-rotulos'), s.ver_rotulos, 'aire');
+  marcar($('cuenta'), seg > 0, 'aire'); $('cuenta').textContent = seg ? `Detener (${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')})` : 'Iniciar';
+  $('ahora').textContent = e.texto ? 'Proyectando: ' + (e.referencia || e.texto.split('\n')[0]) : 'Nada de texto proyectado.';
+  document.querySelectorAll('[data-quitar]').forEach(b => b.disabled = !s[b.dataset.quitar]);
+  // Otro equipo pudo cambiar algo: se recoge si aquí nadie está editando esa parte.
+  const nueva = JSON.stringify(e.ajustes);
+  if (nueva !== firma && !agarre) { firma = nueva; recoger(); if (primera || !$('ajustes').contains(document.activeElement)) pintarTodo(); else previa(); }
+  else if ($('ejemplo').value === 'ahora') previa();
+}
+async function leer() { mostrar(await (await api('/api/estado')).json()); }
+function abrir(v) { if (GRUPOS[v]) { ver = v; if (estado) pintarTodo(); } }
+document.querySelectorAll('[data-ver]').forEach(b => b.onclick = () => abrir(b.dataset.ver));
+abrir(new URLSearchParams(location.hash.slice(1)).get('ver'));
+$('ver-panel').onclick = () => open('/panel#clave=' + clave, '_blank');
+$('ver-qr').onclick = () => mostrarQr($('qr').querySelector('img')).then(() => $('qr').showModal(), e => aviso(e.message));
+leerFondos().catch(() => {}).then(async function ciclo() {
+  try { await leer(); } catch (e) { $('caida').hidden = false; $('caida').textContent = e instanceof TypeError ? 'Sin conexión con ReadyShow. Reintentando…' : e.message; }
+  setTimeout(ciclo, 1000);
+});
+</script>
+</body>
+</html>

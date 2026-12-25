@@ -36,6 +36,23 @@ let imageVersion = -1, videoToken = -1, backgroundToken = -1;
 let desiredVideo = null;
 let sessionId = null;
 let lastPlayAttempt = 0;
+let fitted = '';
+let lastContact = Date.now(), offline = false;
+
+// Los textos cortos conservan su tamaño; solo se encoge lo que no cabe.
+function fitText() {
+  const key = texto.textContent + '\0' + referencia.textContent + '\0' + innerWidth + 'x' + innerHeight;
+  if (key === fitted) return;
+  fitted = key;
+  texto.style.fontSize = referencia.style.fontSize = '';
+  const fits = () => capaTexto.scrollHeight <= capaTexto.clientHeight && capaTexto.scrollWidth <= capaTexto.clientWidth
+    && texto.offsetHeight + referencia.offsetHeight + 16 <= capaTexto.clientHeight - 80;
+  for (let scale = 0.95; !fits() && scale > 0.2; scale -= 0.05) {
+    texto.style.fontSize = 48 * scale + 'px';
+    referencia.style.fontSize = 24 * scale + 'px';
+  }
+}
+addEventListener('resize', fitText);
 
 function synchronizeVideo() {
   if (!desiredVideo || !desiredVideo.video_activo) return;
@@ -95,6 +112,7 @@ function applyStatus(d) {
   }
   video.style.display = 'none';
   capaTexto.style.display = 'flex';
+  fitText();
   fondo.style.display = fondoVideo.style.display = 'none';
   scrim.style.opacity = 0;
   contenedor.style.background = 'transparent';
@@ -130,9 +148,18 @@ async function update() {
   try {
     const response = await fetch('/status', {cache:'no-store', signal:controller.signal});
     if (!response.ok) throw new Error('HTTP ' + response.status);
-    applyStatus(await response.json());
+    const status = await response.json();
+    lastContact = Date.now();
+    if (offline) { offline = false; contenedor.style.visibility = ''; }
+    applyStatus(status);
   } catch (error) {
     console.warn('OBS: esperando conexión con ReadyShow', error);
+    // Si el programa se cierra, el último texto no se queda fijo en la transmisión.
+    if (!offline && Date.now() - lastContact > 5000) {
+      offline = true;
+      contenedor.style.visibility = 'hidden';
+      video.pause();
+    }
   } finally {
     clearTimeout(timeout);
     setTimeout(update, 250);

@@ -21,8 +21,9 @@ jobs:
   # LINUX
   # ============================================================
   build-linux:
-    # Keep the binary's glibc compatible with the Flatpak 25.08 runtime.
-    runs-on: ubuntu-24.04
+    # The oldest supported glibc: packages built here also install on Ubuntu 22.04,
+    # Debian 12 and newer, and run on the Flatpak 25.08 runtime.
+    runs-on: ubuntu-22.04
 
     steps:
 
@@ -180,11 +181,18 @@ jobs:
 
   package-linux:
     needs: build-linux
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        format: [rpm, appimage, flatpak]
+        include:
+          - format: rpm
+            os: ubuntu-24.04
+          # AppImage bundles libraries from the runner, so it needs the old glibc too.
+          - format: appimage
+            os: ubuntu-22.04
+          - format: flatpak
+            os: ubuntu-24.04
     name: Paquete Linux (${{ matrix.format }})
     steps:
       - name: Checkout
@@ -242,7 +250,6 @@ jobs:
   # ============================================================
   build-windows:
     runs-on: windows-latest
-    continue-on-error: true
 
     steps:
 
@@ -540,6 +547,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Fallaron las pruebas del runtime Windows." }
           cargo test --target x86_64-pc-windows-msvc data_paths::tests
           if ($LASTEXITCODE -ne 0) { throw "Fallaron las pruebas de datos del usuario." }
+          cargo test --target x86_64-pc-windows-msvc obs_server::tests
+          if ($LASTEXITCODE -ne 0) { throw "Fallaron las pruebas del servidor OBS." }
 
       # ========================================================
       # PREPARAR ARCHIVOS WINDOWS
@@ -848,7 +857,8 @@ jobs:
       always() &&
       (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') &&
       needs.build-linux.result == 'success' &&
-      needs.package-linux.result == 'success'
+      needs.package-linux.result == 'success' &&
+      needs.build-windows.result == 'success'
 
 
     steps:
@@ -897,8 +907,8 @@ jobs:
           echo "=========================================="
 
           find artifacts -type f -print
-          # Never publish an incomplete set of Linux packages.
-          for extension in deb rpm AppImage flatpak; do
+          # Never publish an incomplete set of installers.
+          for extension in deb rpm AppImage flatpak exe; do
             compgen -G "artifacts/*.$extension" > /dev/null || {
               echo "Falta el paquete $extension" >&2
               exit 1

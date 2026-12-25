@@ -2,7 +2,9 @@
 set -euo pipefail
 
 format=${1:?Usage: build.sh rpm|appimage|flatpak}
-version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+# First version key, in [package]. Ubuntu 22.04 ships Python 3.10, without tomllib.
+version=$(sed -n 's/^version = "\(.*\)"[[:space:]]*$/\1/p' Cargo.toml | head -n 1)
+test -n "$version"
 mkdir -p dist
 
 case "$format" in

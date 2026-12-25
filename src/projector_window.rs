@@ -71,6 +71,25 @@ pub async fn prepare(window: &slint::Window) -> Result<(), Box<dyn std::error::E
     prepare_native(&native)
 }
 
+/// Límites físicos exactos del monitor más cercano a `target`, según winit.
+#[cfg(not(target_os = "windows"))]
+pub fn monitor_bounds(window: &slint::Window, target: (i32, i32)) -> Option<(i32, i32, u32, u32)> {
+    window.with_winit_window(|native| {
+        native
+            .available_monitors()
+            .min_by_key(|monitor| {
+                let position = monitor.position();
+                let dx = i128::from(position.x) - i128::from(target.0);
+                let dy = i128::from(position.y) - i128::from(target.1);
+                dx * dx + dy * dy
+            })
+            .map(|monitor| {
+                let (position, size) = (monitor.position(), monitor.size());
+                (position.x, position.y, size.width, size.height)
+            })
+    })?
+}
+
 #[cfg(target_os = "windows")]
 pub fn fullscreen_on_monitor(
     window: &slint::Window,

@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>ReadyShow · Salida para OBS</title>
+<style>
+/* Todas las medidas van en vh/vw: la fuente se ve igual a 1920x1080 o a 1280x720. */
+html,body { margin:0; width:100%; height:100%; overflow:hidden; background:transparent; }
+body > div { position:absolute; }
+#franja { inset:0; background:center/100% 100% no-repeat; opacity:0; transition:opacity .4s; }
+#banner { box-sizing:border-box; display:flex; flex-direction:column; justify-content:center; align-items:center;
+  padding:1.6vh 4vw; text-align:center; overflow:hidden; opacity:0; }
+#banner.lado { padding:3vh 2vw; }
+#capas { position:absolute; inset:0; overflow:hidden; }
+#capas > * { position:absolute; inset:0; width:100%; height:100%; }
+#medio > * { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+#contenido { position:relative; max-width:100%; transition:opacity .15s; }
+#texto { white-space:pre-wrap; line-height:1.22; text-wrap:balance; overflow-wrap:anywhere; }
+#referencia { margin-top:.35em; font-weight:600; line-height:1.2; }
+.rotulo { position:absolute; white-space:nowrap; padding:.22em .6em; border-radius:.18em; line-height:1.2; max-width:95vw;
+  overflow:hidden; text-overflow:ellipsis; box-sizing:border-box; clip-path:inset(0 100% 0 0); transition:clip-path .45s ease; }
+.rotulo.visible { clip-path:inset(0 0 0 0); }
+#cuenta { transform:translate(-50%,-50%); text-align:center; font-family:"Segoe UI",Roboto,Arial,sans-serif; font-weight:700;
+  text-shadow:0 .03em .12em #000b; opacity:0; transition:opacity .5s; white-space:nowrap; }
+#etiqueta { font-size:.32em; letter-spacing:.08em; }
+#reloj { font-variant-numeric:tabular-nums; line-height:1.05; }
+#cortinilla { inset:0; visibility:hidden; overflow:hidden; }
+#cortinilla .pieza { position:absolute; }
+#marca { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4vh;
+  font:700 9vh "Segoe UI",Roboto,Arial,sans-serif; text-align:center; opacity:0; }
+#marca img { max-width:50vw; max-height:45vh; }
+</style>
+</head>
+<body>
+<div id="franja"></div>
+<div id="banner"><div id="capas"><div id="medio"></div><div id="velo"></div><canvas id="efecto" hidden></canvas></div><div id="contenido"><div id="texto"></div><div id="referencia"></div></div></div>
+<div id="rotulos"></div>
+<div id="cuenta"><div id="etiqueta"></div><div id="reloj"></div></div>
+<div id="cortinilla"><div id="piezas"></div><div id="marca"><img id="logo" alt="" hidden><span id="lema"></span></div></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const pagina = location.pathname.replace(/\/+$/, '');
+const conBanner = pagina !== '/rotulos', conRotulos = pagina !== '/banner';
+const ejemplo = new URLSearchParams(location.search).has('ejemplo');
+// El editor manda aquí su borrador: se ve igual que en OBS sin tocar lo que está al aire.
+const editor = new URLSearchParams(location.search).has('editor') && parent !== window;
+const vh = px => (px / 10.8) + 'vh';
+const letra = f => `"${f}","Segoe UI",Roboto,"Noto Sans",Arial,sans-serif`;
+const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)},${a})`;
+const pausa = ms => new Promise(r => setTimeout(r, ms));
+
+// ── Banner ───────────────────────────────────────────────────────
+const banner = $('banner'), contenido = $('contenido'), texto = $('texto'), referencia = $('referencia');
+let estilo = '', pintado = null, enAire = false, turno = 0;
+
+function ajustarTexto(original, maximo) {
+  const cs = getComputedStyle(banner);
+  const alto = banner.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const ancho = banner.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const cabe = px => {
+    contenido.style.fontSize = px + 'px';
+    return contenido.scrollHeight <= alto && contenido.scrollWidth <= ancho + 1;
+  };
+  const mejor = () => {
+    let a = 6, b = maximo;
+    if (cabe(b)) return b;
+    while (b - a > .5) { const m = (a + b) / 2; if (cabe(m)) a = m; else b = m; }
+    return a;
+  };
+  texto.textContent = original;
+  let px = mejor();
+  // Una estrofa de muchas líneas cortas se lee mejor seguida que diminuta.
+  if (px < maximo * .6 && original.includes('\n')) {
+    texto.textContent = original.replace(/\s*\n\s*/g, ' / ');
+    const seguido = mejor();
+    if (seguido > px * 1.15) px = seguido; else texto.textContent = original;
+  }
+  cabe(px);
+}
+
+function estiloBanner(b) {
+  const clave = JSON.stringify(b) + innerWidth + 'x' + innerHeight;
+  if (clave === estilo) return false;
+  estilo = clave;
+  const lado = b.posicion === 'izquierda' || b.posicion === 'derecha', s = banner.style;
+  banner.className = lado ? 'lado' : '';
+  s.inset = 'auto';
+  if (lado) { s[b.posicion === 'izquierda' ? 'left' : 'right'] = b.margen + 'vw'; s.top = b.margen + 'vh'; s.width = b.ancho + 'vw'; s.height = (100 - 2 * b.margen) + 'vh'; }
+  else { s.left = 0; s[b.posicion === 'arriba' ? 'top' : 'bottom'] = b.margen + 'vh'; s.width = '100vw'; s.height = b.alto + 'vh'; }
+  const hacia = {abajo:'to top', arriba:'to bottom', izquierda:'to right', derecha:'to left'}[b.posicion];
+  const capas = $('capas').style;
+  capas.opacity = b.opacidad;
+  capas.maskImage = b.difuminado ? `linear-gradient(${hacia},#000 65%,transparent)` : '';
+  $('medio').style.filter = b.desenfoque ? `blur(${vh(b.desenfoque)})` : '';
+  // El desenfoque deja bordes claros: se agranda un poco para esconderlos.
+  $('medio').style.transform = b.desenfoque ? 'scale(1.08)' : '';
+  ponerMedio(b);
+  ponerEfecto(b);
+  texto.style.color = b.color_texto;
+  referencia.style.color = b.color_referencia;
+  contenido.style.fontFamily = letra(b.fuente);
+  texto.style.fontWeight = b.negrita ? 700 : 400;
+  texto.style.fontStyle = b.cursiva ? 'italic' : 'normal';
+  texto.style.lineHeight = b.interlineado;
+  contenido.style.textShadow = b.sombra ? '0 .05em .14em #000c' : 'none';
+  contenido.style.transform = b.desplazar ? `translateY(${vh(b.desplazar)})` : '';
+  texto.style.textTransform = b.mayusculas ? 'uppercase' : 'none';
+  referencia.style.fontSize = '.62em';
+  return true;
+}
+
+// Fondo de imagen o video. Si falta o no se puede leer, queda el color.
+let medio = '', velar = null;
+function ponerMedio(b) {
+  velar = listo => { $('velo').style.background = listo ? rgba(b.color_fondo, b.oscurecer) : b.color_fondo; };
+  velar(!!b.medio && !!$('medio').querySelector('.listo'));
+  if (!conBanner || medio === b.medio) return;
+  medio = b.medio;
+  const caja = $('medio'), id = b.medio, viejos = [...caja.children];
+  const soltar = e => { if (e.pause) { e.pause(); e.removeAttribute('src'); e.load(); } e.remove(); };
+  if (!id) { viejos.forEach(soltar); return; }
+  const fallo = e => {
+    if (e) soltar(e);
+    if (medio !== id) return;
+    velar(false);
+    if (editor) parent.postMessage({fallo:id}, location.origin);
+    setTimeout(() => { if (medio === id) { medio = ''; estilo = ''; } }, 10000);
+  };
+  fetch('/medio/' + id, {method:'HEAD', cache:'no-store'}).then(r => {
+    if (medio !== id) return;
+    if (!r.ok) throw 0;
+    const video = (r.headers.get('Content-Type') || '').startsWith('video');
+    const e = document.createElement(video ? 'video' : 'img');
+    if (video) Object.assign(e, {muted:true, loop:true, playsInline:true, preload:'auto'});
+    e.onerror = () => fallo(e);
+    e[video ? 'onloadeddata' : 'onload'] = () => {
+      if (medio !== id) return soltar(e);
+      e.className = 'listo';
+      velar(true);
+      e.animate([{opacity:0}, {opacity:1}], 400).finished.then(() => viejos.forEach(soltar), () => {});
+      moverMedio();
+    };
+    e.src = '/medio/' + id;
+    caja.append(e);
+  }).catch(() => { viejos.forEach(soltar); fallo(); });
+}
+// Fuera del aire el video se detiene: OBS no gasta procesador en algo que no se ve.
+function moverMedio() {
+  document.querySelectorAll('#medio video').forEach(v => { if (enAire) v.play().catch(() => {}); else v.pause(); });
+  if (enAire && efecto && !cuadro) cuadro = requestAnimationFrame(pintarEfecto);
+}
+
+let efecto = null, puntos = [], cuadro = 0, previo = 0;
+function ponerEfecto(b) {
+  const lienzo = $('efecto'), luces = b.efecto === 'luces';
+  lienzo.hidden = b.efecto === 'ninguno';
+  lienzo.style.opacity = b.efecto_opacidad;
+  if (lienzo.hidden) { efecto = null; return; }
+  lienzo.width = Math.max(1, banner.clientWidth / 2); lienzo.height = Math.max(1, banner.clientHeight / 2);
+  // Un punto ya dibujado se copia muchas veces más rápido que un degradado por punto.
+  const punto = document.createElement('canvas'), p = punto.getContext('2d');
+  punto.width = punto.height = 64;
+  const g = p.createRadialGradient(32, 32, 0, 32, 32, 32), c = a => rgba(b.efecto_color, a);
+  g.addColorStop(0, c(luces ? .5 : 1)); g.addColorStop(luces ? .75 : .3, c(luces ? .35 : .5)); g.addColorStop(1, c(0));
+  p.fillStyle = g; p.fillRect(0, 0, 64, 64);
+  const cantidad = Math.round((luces ? 4 : 15) + b.efecto_cantidad * (luces ? 20 : 110));
+  while (puntos.length < cantidad) puntos.push({x:Math.random(), y:Math.random(), t:Math.random(), v:.4 + Math.random(), f:Math.random() * 6.3});
+  puntos.length = cantidad;
+  efecto = {punto, luces, ritmo:b.efecto_velocidad};
+  moverMedio();
+}
+function pintarEfecto(ahora) {
+  cuadro = 0;
+  if (!efecto || (!enAire && !banner.getAnimations().some(a => a.playState === 'running'))) return;
+  cuadro = requestAnimationFrame(pintarEfecto);
+  if (ahora - previo < 32) return;
+  const dt = Math.min(.1, (ahora - previo) / 1000) * efecto.ritmo; previo = ahora;
+  const l = $('efecto'), g = l.getContext('2d'), base = innerHeight / 2160;
+  g.clearRect(0, 0, l.width, l.height);
+  for (const p of puntos) {
+    p.y -= dt * p.v * (efecto.luces ? .08 : .25); p.f += dt * 2;
+    if (p.y < -.1) { p.y = 1.1; p.x = Math.random(); }
+    const d = (efecto.luces ? 60 + p.t * 130 : 6 + p.t * 14) * base * 2;
+    g.globalAlpha = .55 + .45 * Math.sin(p.f);
+    g.drawImage(efecto.punto, (p.x + Math.sin(p.f / 2) * .01) * l.width - d / 2, p.y * l.height - d / 2, d, d);
+  }
+}
+
+function fuera(b) {
+  if (b.animacion === 'fundido') return {opacity:0, transform:'none', clipPath:'inset(0)'};
+  if (b.animacion === 'barrido') return {opacity:1, transform:'none', clipPath:'inset(0 100% 0 0)'};
+  const m = {abajo:'0,105%', arriba:'0,-105%', izquierda:'-105%,0', derecha:'105%,0'}[b.posicion];
+  return {opacity:0, transform:`translate(${m})`, clipPath:'inset(0)'};
+}
+const dentro = {opacity:1, transform:'none', clipPath:'inset(0)'};
+
+function mover(b, entrar) {
+  const actual = getComputedStyle(banner);
+  const desde = entrar && !enAire && !banner.getAnimations().length ? fuera(b)
+    : {opacity:actual.opacity, transform:actual.transform, clipPath:actual.clipPath === 'none' ? 'inset(0)' : actual.clipPath};
+  banner.getAnimations().forEach(a => a.cancel());
+  banner.animate([desde, entrar ? dentro : fuera(b)], {duration:b.transicion_ms, easing:'ease-out', fill:'forwards'});
+  enAire = entrar;
+  if (entrar) moverMedio(); else setTimeout(() => { if (!enAire) moverMedio(); }, b.transicion_ms);
+}
+
+async function pintarBanner(d) {
+  const b = d.banner;
+  let t = d.video_activo ? '' : (d.texto || ''), r = d.video_activo ? '' : (d.referencia || '');
+  if (!t && ejemplo) { t = 'Porque de tal manera amó Dios al mundo'; r = 'Juan 3:16  |  Ejemplo'; }
+  const mostrar = conBanner && (d.ver_banner || (ejemplo && !d.cuenta.restante_ms && !(d.ver_rotulos && d.rotulos.some(r => r.texto)))) && !!t;
+  const cambio = estiloBanner(b), clave = t + '\0' + r;
+  if (!mostrar) { if (enAire) { turno++; pintado = null; mover(b, false); } return; }
+  if (clave === pintado && !cambio) return;
+  const nuevo = clave !== pintado, mio = ++turno;
+  pintado = clave;
+  if (enAire && nuevo) { contenido.style.opacity = 0; await pausa(150); if (mio !== turno) return; }
+  referencia.textContent = r;
+  referencia.style.display = r ? '' : 'none';
+  ajustarTexto(t, b.tamano * innerHeight / 1080);
+  contenido.style.opacity = 1;
+  if (!enAire) mover(b, true);
+}
+
+// ── Rótulos ──────────────────────────────────────────────────────
+function pintarRotulos(d) {
+  const caja = $('rotulos');
+  while (caja.children.length > d.rotulos.length) caja.lastChild.remove();
+  d.rotulos.forEach((r, i) => {
+    let e = caja.children[i];
+    if (!e) { e = document.createElement('div'); e.className = 'rotulo'; caja.append(e); }
+    Object.assign(e.style, {left:r.x + 'vw', top:r.y + 'vh', fontSize:vh(r.tamano), color:r.color, maxWidth:(100 - r.x) + 'vw',
+      background:rgba(r.color_fondo, r.opacidad), fontFamily:letra(r.fuente), fontWeight:r.negrita ? 700 : 400});
+    const t = conRotulos && d.ver_rotulos ? r.texto : '';
+    if (e.dataset.texto === t) return;
+    const habia = e.classList.contains('visible');
+    e.dataset.texto = t;
+    e.classList.remove('visible');
+    clearTimeout(e.reloj);
+    if (t) e.reloj = setTimeout(() => { e.textContent = t; void e.offsetWidth; e.classList.add('visible'); }, habia ? 460 : 0);
+  });
+  const franja = $('franja');
+  if (d.franja && franja.dataset.v !== String(d.franja)) { franja.dataset.v = d.franja; franja.style.backgroundImage = `url(/imagen/franja?v=${d.franja})`; }
+  franja.style.opacity = conRotulos && d.ver_rotulos && d.franja ? 1 : 0;
+}
+
+// ── Cuenta atrás ─────────────────────────────────────────────────
+let fin = 0;
+function pintarCuenta(d) {
+  const c = d.cuenta, e = $('cuenta');
+  if (!conRotulos || !c.restante_ms) { fin = 0; e.style.opacity = 0; return; }
+  const nuevo = performance.now() + c.restante_ms;
+  if (Math.abs(nuevo - fin) > 700) fin = nuevo;
+  Object.assign(e.style, {left:c.x + 'vw', top:c.y + 'vh', color:c.color, fontSize:vh(c.tamano), opacity:1});
+  $('etiqueta').textContent = c.etiqueta;
+}
+setInterval(() => {
+  if (!fin) return;
+  const s = Math.max(0, Math.ceil((fin - performance.now()) / 1000)), dos = n => String(n).padStart(2, '0');
+  const h = Math.floor(s / 3600), t = (h ? h + ':' : '') + dos(Math.floor(s / 60) % 60) + ':' + dos(s % 60);
+  if ($('reloj').textContent !== t) $('reloj').textContent = t;
+}, 100);
+
+// ── Cortinilla ───────────────────────────────────────────────────
+let tapado = false, primera = true;
+function piezas(c) {
+  const p = $('piezas'), una = (estilo, desde, hasta) => ({estilo, desde, hasta});
+  const plano = `linear-gradient(120deg,${c.color1},${c.color2})`, todo = 'inset:0;background:' + plano;
+  const lista = {
+    fundido: [una(todo, {opacity:0}, {opacity:0})],
+    barrido: [una(`inset:0 -12vw;background:${c.color2};transform-origin:0 0`, {transform:'translateX(-125%)'}, {transform:'translateX(125%)'}),
+              una(`inset:0 -6vw;background:${plano}`, {transform:'translateX(-135%)'}, {transform:'translateX(115%)'})],
+    cortina: [una(`inset:0 49.9% 0 0;background:${c.color1}`, {transform:'translateX(-101%)'}, {transform:'translateX(-101%)'}),
+              una(`inset:0 0 0 49.9%;background:${c.color2}`, {transform:'translateX(101%)'}, {transform:'translateX(101%)'})],
+    circulo: [una(todo, {clipPath:'circle(0% at 50% 50%)'}, {clipPath:'circle(0% at 50% 50%)'})],
+    persianas: Array.from({length:8}, (_, i) => una(`left:0;right:0;top:${i * 12.5}%;height:12.7%;background:${i % 2 ? c.color2 : c.color1}`, {transform:'scaleY(0)'}, {transform:'scaleY(0)'})),
+  }[c.estilo];
+  p.replaceChildren(...lista.map(x => { const e = document.createElement('div'); e.className = 'pieza'; e.style.cssText = x.estilo; e.salir = x.hasta; e.entrar = x.desde; return e; }));
+  return [...p.children];
+}
+const quieta = {opacity:1, transform:'none', clipPath:'circle(75% at 50% 50%)'};
+const parte = k => Object.fromEntries(Object.keys(k).map(x => [x, quieta[x]]));
+
+function pintarCortinilla(d) {
+  const c = d.cortinilla, caja = $('cortinilla'), marca = $('marca');
+  if (!conRotulos || c.activa === tapado) { primera = false; return; }
+  tapado = c.activa;
+  if (tapado) {
+    const duracion = primera ? 0 : c.entrada_ms;
+    $('lema').textContent = c.texto;
+    marca.style.color = c.color_texto;
+    $('logo').hidden = !d.logo;
+    if (d.logo) $('logo').src = '/imagen/logo?v=' + d.logo;
+    caja.getAnimations({subtree:true}).forEach(a => a.cancel());
+    caja.style.visibility = 'visible';
+    piezas(c).forEach(e => e.animate([e.entrar, parte(e.entrar)], {duration:duracion, easing:'ease-in-out', fill:'both'}));
+    marca.animate([{opacity:0, transform:'scale(.9)'}, {opacity:1, transform:'none'}], {duration:duracion / 2, delay:duracion / 2, fill:'both'});
+  } else {
+    marca.animate([{opacity:0}], {duration:c.salida_ms / 3, fill:'forwards'});
+    const final = [...$('piezas').children].map(e => e.animate([parte(e.salir), e.salir], {duration:c.salida_ms, easing:'ease-in-out', fill:'both'}).finished);
+    Promise.all(final).then(() => { if (!tapado) caja.style.visibility = 'hidden'; }).catch(() => {});
+  }
+  primera = false;
+}
+
+// ── Conexión ─────────────────────────────────────────────────────
+let ultima = null, contacto = performance.now();
+function pintar(d) { ultima = d; pintarBanner(d); pintarRotulos(d); pintarCuenta(d); pintarCortinilla(d); }
+addEventListener('resize', () => ultima && pintar(ultima));
+
+async function actualizar() {
+  const control = new AbortController(), limite = setTimeout(() => control.abort(), 3000);
+  try {
+    const r = await fetch('/salida', {cache:'no-store', signal:control.signal});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    contacto = performance.now();
+    pintar(d);
+  } catch (error) {
+    // Si el programa se cierra, nada se queda fijo ni tapando la transmisión.
+    if (ultima && performance.now() - contacto > 5000)
+      pintar({...ultima, texto:'', ver_banner:false, ver_rotulos:false, cuenta:{...ultima.cuenta, restante_ms:0}, cortinilla:{...ultima.cortinilla, activa:false}});
+  } finally {
+    clearTimeout(limite);
+    setTimeout(actualizar, 150);
+  }
+}
+if (editor) {
+  addEventListener('message', e => { if (e.origin === location.origin && e.source === parent && e.data.salida) pintar(e.data.salida); });
+  parent.postMessage({listo:true}, location.origin);
+} else actualizar();
+</script>
+</body>
+</html>

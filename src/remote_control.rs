@@ -49,7 +49,7 @@ enum Reply {
 }
 
 struct RemoteServer {
-    server: Arc<Server>,
+    server: Option<Arc<Server>>,
     active: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
     token: String,
@@ -281,7 +281,7 @@ impl RemoteServer {
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            server,
+            server: Some(server),
             active,
             thread: Some(thread),
             token,
@@ -291,10 +291,16 @@ impl RemoteServer {
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
-        self.server.unblock();
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let port = server.server_addr().to_ip().map(|address| address.port());
+        server.unblock();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        drop(server);
+        obs_server::liberar_puerto(port);
     }
 }
 
@@ -572,6 +578,7 @@ pub(super) fn install(
             drop(server);
             ui.set_remote_active(false);
             ui.set_remote_code("".into());
+            ui.set_remote_qr(slint::Image::default());
             return;
         }
         let (weak, projection, context) = (ui_h.clone(), projector_h.clone(), context.clone());
@@ -609,6 +616,8 @@ pub(super) fn install(
                 let address = std::net::SocketAddr::new(ip, PORT);
                 ui.set_remote_url(format!("http://{address}").into());
                 ui.set_remote_code(server.token.clone().into());
+                let enlace = format!("http://{address}/#token={}", server.token);
+                ui.set_remote_qr(crate::imagen_qr(&enlace));
                 ui.set_remote_active(true);
                 running = Some(server);
             }
@@ -661,7 +670,8 @@ mod tests {
         headers: &str,
         body: &str,
     ) -> String {
-        let port = server.server.server_addr().to_ip().unwrap().port();
+        let address = server.server.as_ref().unwrap().server_addr();
+        let port = address.to_ip().unwrap().port();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))

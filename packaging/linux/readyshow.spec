@@ -9,6 +9,12 @@ Requires:       gstreamer1
 Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
 Requires:       gstreamer1-plugins-bad-free
+# H.264/AAC (most MP4 files). Weak dependencies: names vary between Fedora and
+# RPM Fusion, and a missing one must not block the installation.
+Recommends:     gstreamer1-plugin-libav
+Recommends:     gstreamer1-plugin-openh264
+Recommends:     gstreamer1-plugins-ugly-free
+Recommends:     gstreamer1-plugins-bad-free-extras
 
 # The release executable is already stripped by Cargo.
 %global debug_package %{nil}

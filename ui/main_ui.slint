@@ -358,6 +358,7 @@ export component AppWindow inherits Window {
     callback exportar_db_cantos();
     callback exportar_db_biblias();
     callback importar_db_cantos();
+    callback importar_easyworship();
     callback importar_db_biblias();
     in-out property <bool> mostrar_respaldo_online: false;
     in-out property <string> respaldo_estado: "Desconectado";
@@ -375,11 +376,18 @@ export component AppWindow inherits Window {
     in property <string> remote_url: "";
     in property <string> remote_code: "";
     in property <string> remote_error: "";
+    in property <image> remote_qr;
     callback toggle_remote_control();
     callback copy_remote_link();
     callback abrir_modal_overlay();
     callback toggle_servidor_overlay();
-    callback copiar_url_overlay();
+    callback copiar_url_overlay(string);
+    callback abrir_panel_obs(string);
+    callback mostrar_qr_obs();
+    in property <image> overlay_qr;
+    property <bool> ver_qr_obs: false;
+    in-out property <bool> overlay_auto_inicio: false;
+    callback toggle_overlay_auto_inicio(bool);
     callback toggle_overlay_solo_texto(bool);
     in property <[ScreenInfo]> pantallas_detectadas: [];
     in-out property <bool> identificando_pantallas: false;
@@ -445,6 +453,10 @@ Timer {
     in-out property <string> elemento_seleccionado: "";
     in-out property <[DiapositivaUI]> estrofas_actuales: [];
     in-out property <int> active_estrofa_index: -1;
+    in-out property <int> preview_estrofa_index: -1; // versículo en vista previa (azul), sin proyectar
+    changed active_estrofa_index => {
+        if (root.active_estrofa_index >= 0) { root.preview_estrofa_index = -1; }
+    }
     in-out property <length> scroll_to_y: 0px;
 
     in-out property <bool> mostrar_personalizar: false;
@@ -620,6 +632,8 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     callback confirmar_eliminar_canto(int, string);
     callback bible-version-changed(string);
     callback bible-search-changed(string);
+    pure callback libro-coincide(string, string) -> bool; // nombre, búsqueda
+    pure callback hay-libros(string) -> bool;
     callback bible-search-accepted(string);
     callback bible-search-preview(string);
     callback bible-book-selected(BookInfo);
@@ -636,7 +650,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     changed mostrar_formulario => { if (!self.mostrar_formulario) { self.focus_panel(); } }
     changed mostrar_modal_margenes => { if (!self.mostrar_modal_margenes) { self.focus_panel(); } }
     changed mostrar_modal_pantallas => { if (!self.mostrar_modal_pantallas) { self.focus_panel(); } }
-    changed mostrar_modal_overlay => { if (!self.mostrar_modal_overlay) { self.focus_panel(); } }
+    changed mostrar_modal_overlay => { root.ver_qr_obs = false; if (!self.mostrar_modal_overlay) { self.focus_panel(); } }
     changed mostrar_modal_db => { if (!self.mostrar_modal_db) { self.focus_panel(); } }
     changed mostrar_modal_aviso_ia => { if (!self.mostrar_modal_aviso_ia) { self.focus_panel(); } }
     changed mostrar_modal_config_ia => { if (!self.mostrar_modal_config_ia) { self.focus_panel(); } }
@@ -675,6 +689,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     root.elemento_seleccionado = ""; 
                                     root.estrofas_actuales = []; 
                                     root.active_estrofa_index = -1;
+                                    root.preview_estrofa_index = -1;
                                     root.scroll_to_y = 0px;
                                     root.sync_estilos(); 
                                 }
@@ -688,6 +703,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     root.elemento_seleccionado = ""; 
                                     root.estrofas_actuales = []; 
                                     root.active_estrofa_index = -1;
+                                    root.preview_estrofa_index = -1;
                                     root.scroll_to_y = 0px;
                                     root.sync_estilos(); 
                                 }
@@ -848,9 +864,26 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                 ScrollView {
                                     VerticalLayout {
                                         padding: 4px;
+                                        if (root.bible-search-text != "" && !root.hay-libros(root.bible-search-text)) : Text {
+                                            height: 36px; text: "Ningún libro coincide"; color: Theme.text_muted; font-size: 13px;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
                                         for book in root.bible-books : Rectangle {
-                                            height: 36px; background: touch-book.has-hover ? Theme.accent_soft : transparent;
-                                            touch-book := TouchArea { clicked => { root.selected-bible-book = book; root.show-bible-chapters = true; root.bible-book-selected(book); } }
+                                            property <bool> coincide: root.bible-search-text == "" || root.libro-coincide(book.nombre, root.bible-search-text);
+                                            visible: self.coincide; clip: true;
+                                            height: self.coincide ? 36px : 0px; background: touch-book.has-hover ? Theme.accent_soft : transparent;
+                                            touch-book := TouchArea {
+                                                clicked => {
+                                                    root.selected-bible-book = book;
+                                                    root.show-bible-chapters = true;
+                                                    root.bible-book-selected(book);
+                                                    // Nombre completo y cursor al final, listo para escribir el capítulo.
+                                                    root.bible-search-text = book.nombre + " ";
+                                                    root.bible-search-suggestion = "";
+                                                    search_input.focus();
+                                                    search_input.set-selection-offsets(999, 999);
+                                                }
+                                            }
                                             HorizontalLayout { padding-left: 8px; padding-right: 8px; Text { text: book.nombre; color: (touch-book.has-hover ? Theme.text_primary : Theme.text_secondary); font-size: 13px; font-weight: Theme.font_weight_body; vertical-alignment: center; } Rectangle { horizontal-stretch: 1; } }
                                             Rectangle { y: parent.height - 1px; height: 1px; background: transparent; }
                                         }
@@ -862,7 +895,14 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                 VerticalLayout {
                                     Rectangle {
                                         height: 36px;
-                                        touch-back := TouchArea { clicked => { root.show-bible-chapters = false; } }
+                                        touch-back := TouchArea {
+                                            clicked => {
+                                                // Sin esto la lista seguiría filtrada por el libro que se acaba de dejar.
+                                                root.bible-search-text = "";
+                                                root.bible-search-suggestion = "";
+                                                root.show-bible-chapters = false;
+                                            }
+                                        }
                                         HorizontalLayout {
                                             padding-left: 12px; padding-right: 12px; spacing: 8px;
                                             Text { text: "<"; color: Theme.accent; font-weight: Theme.font_weight_heading; font-size: 16px; vertical-alignment: center; }
@@ -1438,6 +1478,20 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     width: parent.width - 18px; height: 100%;
                                     vertical-scrollbar-policy: always-off;
                                     content-y <=> root.scroll_to_y;
+                                    // Slint no corrige la posición si está enlazada: al agrandar la ventana
+                                    // las tarjetas quedaban recortadas por arriba y sin barra para volver.
+                                    property <length> tope-inferior: min(0px, self.visible-height - self.content-height);
+                                    changed tope-inferior => { self.acotar(); }
+                                    function acotar() {
+                                        root.scroll_to_y = clamp(root.scroll_to_y, self.tope-inferior, 0px);
+                                    }
+                                    // Un salto a un versículo puede pasarse del final. Se corrige después de
+                                    // colocar las tarjetas: antes, la altura aún es la del capítulo anterior.
+                                    Timer {
+                                        interval: 50ms;
+                                        running: root.scroll_to_y > 0px || root.scroll_to_y < estrofas-scroll.tope-inferior;
+                                        triggered => { estrofas-scroll.acotar(); }
+                                    }
                                     VerticalLayout {
                                         padding: 16px; spacing: 12px;
                                         // ── CUADRÍCULA 3×N ──
@@ -1446,7 +1500,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                         // Se generan filas de hasta 3 celdas usando GridLayout
                                         GridLayout {
                                             spacing: 12px;
-                                            for estrofa[idx] in root.estrofas_actuales : Rectangle {
+                                            for estrofa[idx] in root.estrofas_actuales : tarjeta := Rectangle {
                                                 row: root.active-tab == "biblias" ? idx : idx / 3;
                                                 col: root.active-tab == "biblias" ? 0 : mod(idx, 3);
                                                 // Altura del texto más cabecera, separador, espacios y márgenes.
@@ -1457,13 +1511,15 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                                         root.scroll_to_y = min(0px, root.scroll_to_y + 150px - (self.absolute-position.y - estrofas-scroll.absolute-position.y));
                                                     }
                                                 }
-                                                border-radius: Theme.radius_surface; border-width: 1px;
+                                                // Rojo: en vivo. Azul: vista previa con Shift+Enter, sin proyectar.
+                                                property <bool> en-previa: root.active-tab == "biblias" && root.active_estrofa_index == -1 && idx == root.preview_estrofa_index;
+                                                border-radius: Theme.radius_surface; border-width: self.en-previa ? 2px : 1px;
                                                 background: idx == root.active_estrofa_index
                                                     ? Theme.danger_soft
-                                                    : (touch-estrofa.has-hover ? Theme.accent_soft : Theme.surface_card);
+                                                    : (self.en-previa || touch-estrofa.has-hover ? Theme.accent_soft : Theme.surface_card);
                                                 border-color: idx == root.active_estrofa_index
                                                     ? Theme.danger_fill
-                                                    : (touch-estrofa.has-hover ? Theme.accent : transparent);
+                                                    : (self.en-previa || touch-estrofa.has-hover ? Theme.accent : transparent);
 
                                                 touch-estrofa := TouchArea {
                                                     clicked => {
@@ -1517,13 +1573,13 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
 
                                                         Rectangle {
                                                             width: 58px; height: 18px; border-radius: 4px; border-width: 1px;
-                                                            background: idx == root.active_estrofa_index ? Theme.danger_fill : transparent;
+                                                            background: idx == root.active_estrofa_index ? Theme.danger_fill : (tarjeta.en-previa ? Theme.accent_fill : transparent);
                                                             border-color: idx == root.active_estrofa_index
                                                                 ? Theme.danger_fill
                                                                 : (touch-estrofa.has-hover ? Theme.accent_fill : transparent);
                                                             Text {
-                                                                text: idx == root.active_estrofa_index ? "EN VIVO" : "PROYECTAR";
-                                                                color: (idx == root.active_estrofa_index ? Theme.text_on_accent : (touch-estrofa.has-hover ? Theme.accent : Theme.text_muted));
+                                                                text: idx == root.active_estrofa_index ? "EN VIVO" : (tarjeta.en-previa ? "PREVIA" : "PROYECTAR");
+                                                                color: (idx == root.active_estrofa_index || tarjeta.en-previa ? Theme.text_on_accent : (touch-estrofa.has-hover ? Theme.accent : Theme.text_muted));
                                                                 font-size: 10px; font-weight: Theme.font_weight_body;
                                                                 horizontal-alignment: center; vertical-alignment: center;
                                                             }
@@ -2953,7 +3009,7 @@ if (root.mostrar_acerca_de) : CierreConEscape {
         TouchArea { clicked => { root.mostrar_modal_overlay = false; } }
 
         Rectangle {
-            width: 460px; height: 380px;
+            width: 500px; height: 560px;
             background: Theme.surface_popup;
             drop-shadow-color: Theme.shadow;
             drop-shadow-blur: Theme.popup_shadow_blur;
@@ -2963,7 +3019,7 @@ if (root.mostrar_acerca_de) : CierreConEscape {
             TouchArea {}
 
             VerticalLayout {
-                padding: 24px; spacing: 14px;
+                padding: 22px; spacing: 8px;
 
                 HorizontalLayout {
                     alignment: space-between; height: 30px;
@@ -2977,32 +3033,56 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                 }
 
                 Text {
-                    text: "Agrega una fuente de \"Navegador\" en OBS con esta URL para mostrar el texto proyectado como overlay.";
+                    text: "Agrega en OBS una fuente de \"Navegador\" (1920 x 1080) con uno de estos enlaces. El panel maneja banner, rótulos, cuenta atrás, cortinilla y escenas.";
                     color: Theme.text_secondary; font-size: 12px; wrap: word-wrap;
                 }
 
                 // ── URL + botón copiar ────────────────────────────────────
-                Rectangle {
-                    height: 48px; border-radius: Theme.radius_surface; background: Theme.surface_list; border-width: 0px; border-color: Theme.border_subtle;
+                for enlace in [
+                    { titulo: "Proyección completa", ruta: "" },
+                    { titulo: "Unificada (banner y rótulos)", ruta: "/unificada" },
+                    { titulo: "Solo banner", ruta: "/banner" },
+                    { titulo: "Solo rótulos", ruta: "/rotulos" },
+                    { titulo: "Panel de control", ruta: "/panel" },
+                ] : Rectangle {
+                    height: 44px; border-radius: Theme.radius_surface; background: Theme.surface_list;
                     HorizontalLayout {
-                        padding-left: 11px; padding-right: 11px; spacing: 8px;
-                        Text {
-                            text: "http://" + root.overlay_ip_local + ":" + root.overlay_puerto;
-                            color: Theme.accent; font-size: 15px; font-weight: Theme.font_weight_body;
-                            vertical-alignment: center; horizontal-stretch: 1;
-                            overflow: elide;
+                        padding-left: 11px; padding-right: 8px; spacing: 8px;
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1;
+                            Text { text: enlace.titulo; color: Theme.text_primary; font-size: 12px; font-weight: Theme.font_weight_body; overflow: elide; }
+                            Text { text: "http://" + root.overlay_ip_local + ":" + root.overlay_puerto + enlace.ruta; color: Theme.accent; font-size: 12px; overflow: elide; }
                         }
-                        Rectangle {
-                            width: 64px; height: 32px; border-radius: Theme.radius_control;
-                            background: touch-copiar-url.has-hover ? Theme.accent_soft : Theme.bg_card;
-                            border-width: 1px; border-color: Theme.border_subtle;
-                            touch-copiar-url := TouchArea { clicked => { root.copiar_url_overlay(); } }
-                            Text {
-                                text: "Copiar";
-                                color: (touch-copiar-url.has-hover ? Theme.accent : Theme.text_secondary);
-                                font-size: 13px; font-weight: Theme.font_weight_body;
-                                horizontal-alignment: center; vertical-alignment: center;
-                                width: 100%; height: 100%;
+                        if (enlace.ruta == "/panel" && root.overlay_servidor_activo) : VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 64px; height: 30px; border-radius: Theme.radius_control;
+                                background: touch-qr-obs.has-hover ? Theme.accent_soft : Theme.bg_card;
+                                border-width: 1px; border-color: Theme.border_subtle;
+                                touch-qr-obs := TouchArea { clicked => { root.mostrar_qr_obs(); root.ver_qr_obs = true; } }
+                                Text {
+                                    text: "QR";
+                                    color: touch-qr-obs.has-hover ? Theme.accent : Theme.text_secondary;
+                                    font-size: 13px; font-weight: Theme.font_weight_body;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                    width: 100%; height: 100%;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 64px; height: 30px; border-radius: Theme.radius_control;
+                                background: touch-copiar-url.has-hover ? Theme.accent_soft : Theme.bg_card;
+                                border-width: 1px; border-color: Theme.border_subtle;
+                                touch-copiar-url := TouchArea { clicked => { root.copiar_url_overlay(enlace.ruta); } }
+                                Text {
+                                    text: "Copiar";
+                                    color: (touch-copiar-url.has-hover ? Theme.accent : Theme.text_secondary);
+                                    font-size: 13px; font-weight: Theme.font_weight_body;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                    width: 100%; height: 100%;
+                                }
                             }
                         }
                     }
@@ -3027,8 +3107,7 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                     }
                 }
 
-                Text {
-                    visible: root.overlay_error != "";
+                if (root.overlay_error != "") : Text {
                     text: root.overlay_error;
                     color: Theme.danger; font-size: 12px; wrap: word-wrap;
                 }
@@ -3058,10 +3137,50 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                             color: Theme.text_secondary; font-size: 12px; font-weight: Theme.font_weight_body;
                             vertical-alignment: center;
                         }
+                        Rectangle {
+                            width: 18px; height: 18px; border-radius: 4px;
+                            background: root.overlay_auto_inicio ? Theme.accent_fill : Theme.surface_input;
+                            border-width: 1px; border-color: Theme.border_input;
+                            TouchArea {
+                                clicked => {
+                                    root.overlay_auto_inicio = !root.overlay_auto_inicio;
+                                    root.toggle_overlay_auto_inicio(root.overlay_auto_inicio);
+                                }
+                            }
+                            if (root.overlay_auto_inicio) : Text {
+                                text: "✓"; color: Theme.text_on_accent; font-size: 14px; font-weight: Theme.font_weight_heading;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                width: 100%; height: 100%;
+                            }
+                        }
+                        Text {
+                            text: "Iniciar con la aplicación";
+                            color: Theme.text_secondary; font-size: 12px; font-weight: Theme.font_weight_body;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
                 Rectangle { vertical-stretch: 1; }
+
+                if (root.overlay_servidor_activo) : HorizontalLayout {
+                    spacing: 8px; height: 38px;
+                    for ventana in [
+                        { titulo: "Editor de banner", pagina: "editor&ver=banner" },
+                        { titulo: "Editor de rótulos", pagina: "editor&ver=rotulos" },
+                        { titulo: "Panel de control", pagina: "panel" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1; border-radius: Theme.radius_surface;
+                        background: touch-panel-obs.has-hover ? Theme.accent_hover : Theme.accent_fill;
+                        touch-panel-obs := TouchArea { clicked => { root.abrir_panel_obs(ventana.pagina); } }
+                        Text {
+                            text: ventana.titulo;
+                            color: Theme.text_on_accent; font-size: 13px; font-weight: Theme.font_weight_body;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            width: 100%; height: 100%; overflow: elide;
+                        }
+                    }
+                }
 
                 Rectangle {
                     height: 42px; border-radius: Theme.radius_surface;
@@ -3072,6 +3191,21 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                         color: Theme.text_on_accent; font-size: 14px; font-weight: Theme.font_weight_body;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
+                }
+            }
+
+            if (root.ver_qr_obs) : Rectangle {
+                width: 100%; height: 100%; background: Theme.surface_popup; border-radius: Theme.radius_surface;
+                TouchArea { }
+                VerticalLayout {
+                    padding: 22px; spacing: 12px; alignment: center;
+                    Text { text: "Manejar OBS desde el celular"; color: Theme.text_primary; font-size: 16px; font-weight: Theme.font_weight_heading; horizontal-alignment: center; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Image { source: root.overlay_qr; width: 300px; height: 300px; image-fit: contain; image-rendering: pixelated; }
+                    }
+                    Text { text: "Conecta el celular a la misma red Wi-Fi y apunta con la cámara. El código incluye la clave: compártelo solo con quien deba manejar OBS."; color: Theme.text_secondary; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
+                    HorizontalLayout { alignment: center; Button { text: "Volver"; clicked => { root.ver_qr_obs = false; } } }
                 }
             }
         }
@@ -3250,6 +3384,17 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                                 HorizontalLayout {
                                     alignment: center;
                                     Text { text: "Importar Cantos"; color: Theme.text_on_accent; font-size: 13px; font-weight: Theme.font_weight_body; vertical-alignment: center; }
+                                }
+                            }
+                            // Añade cantos; no reemplaza la base como "Importar Cantos".
+                            Rectangle {
+                                horizontal-stretch: 1; border-radius: Theme.radius_control;
+                                background: touch-imp-ew.has-hover ? Theme.bg_card_hover : Theme.surface_card;
+                                border-width: 1px; border-color: Theme.border_strong;
+                                touch-imp-ew := TouchArea { clicked => { root.importar_easyworship(); } }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text { text: "Desde EasyWorship"; color: Theme.text_primary; font-size: 13px; font-weight: Theme.font_weight_body; vertical-alignment: center; }
                                 }
                             }
                         }
@@ -3734,7 +3879,7 @@ if (root.mostrar_acerca_de) : CierreConEscape {
         width: 100%; height: 100%; background: #00000099;
         TouchArea { clicked => { root.mostrar_control_remoto = false; } }
         Rectangle {
-            width: min(560px, parent.width - 32px); height: 380px;
+            width: min(560px, parent.width - 32px); height: root.remote_active ? min(560px, parent.height - 16px) : 380px;
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             background: Theme.surface_card; border-radius: Theme.radius_surface;
             TouchArea { }
@@ -3745,10 +3890,14 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                     Text { text: "CONTROL REMOTO"; font-size: 16px; font-weight: Theme.font_weight_heading; color: Theme.text_primary; horizontal-stretch: 1; }
                     Button { text: "Cerrar"; clicked => { root.mostrar_control_remoto = false; } }
                 }
-                Text { text: "Conecta el PC y el celular a la misma red Wi-Fi. Activa el control y abre esta dirección en el navegador del celular."; font-size: 13px; color: Theme.text_secondary; wrap: word-wrap; }
+                Text { text: root.remote_active ? "Con el celular en la misma red Wi-Fi, apunta la cámara al código. También puedes escribir la dirección en su navegador." : "Conecta el PC y el celular a la misma red Wi-Fi y activa el control: aparecerá un código QR para abrirlo con la cámara del celular."; font-size: 13px; color: Theme.text_secondary; wrap: word-wrap; }
+                if (root.remote_active) : HorizontalLayout {
+                    alignment: center;
+                    Image { source: root.remote_qr; width: 230px; height: 230px; image-fit: contain; image-rendering: pixelated; }
+                }
                 Text { text: root.remote_active ? root.remote_url : "Control remoto desactivado"; font-size: 17px; color: Theme.accent; wrap: word-wrap; }
                 Text { text: root.remote_active ? "Código: " + root.remote_code : "El código cambia cada vez que activas el control."; font-size: 13px; color: Theme.text_primary; wrap: word-wrap; }
-                Text { text: "El enlace copiado incluye el código. Compártelo solo con quienes deban controlar la proyección."; font-size: 12px; color: Theme.text_secondary; wrap: word-wrap; }
+                Text { text: "El QR y el enlace copiado incluyen el código. Compártelos solo con quienes deban controlar la proyección."; font-size: 12px; color: Theme.text_secondary; wrap: word-wrap; }
                 Text { text: root.remote_error; font-size: 12px; color: Theme.warning; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {

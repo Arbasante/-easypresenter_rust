@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReadyShow · Panel OBS</title>
+<link rel="stylesheet" href="/comun.css">
+<style>
+main { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:10px; padding:10px; max-width:1500px; margin:auto; align-items:start; }
+.capas button { flex:1 1 90px; padding:9px; font-weight:600; }
+details { margin-top:8px; }
+summary { cursor:pointer; color:var(--m); }
+#vista { position:relative; width:100%; aspect-ratio:16/9; border-radius:6px; overflow:hidden; background:repeating-conic-gradient(#59626c 0 25%,#454d56 0 50%) 0 0/24px 24px; }
+#vista iframe { position:absolute; inset:0; width:100%; height:100%; border:0; pointer-events:none; }
+.rot { border-top:1px solid var(--b); padding-top:8px; margin-top:8px; }
+.nombres { display:flex; flex-wrap:wrap; gap:5px; max-height:170px; overflow:auto; }
+textarea { width:100%; min-height:90px; resize:vertical; }
+.nota { color:var(--m); font-size:12px; margin:6px 0 0; }
+.escenas button { flex:1 1 130px; text-align:left; overflow-wrap:anywhere; }
+.audio { display:grid; grid-template-columns:minmax(0,1fr) 90px auto; gap:6px; align-items:center; margin:5px 0; }
+.audio span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.audio input { width:100%; padding:0; }
+.enlace { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px; align-items:center; margin:6px 0; }
+.enlace code { display:block; overflow-wrap:anywhere; font-size:12px; color:var(--m); }
+</style>
+</head>
+<body>
+<div id="caida" role="alert" hidden></div>
+<main id="todo" hidden>
+  <section>
+    <h2>Al aire</h2>
+    <div class="fila capas"><button id="auto">Automático</button><button id="capa-banner">Banner</button><button id="capa-rotulos">Rótulos</button></div>
+    <p class="nota">Automático: banner con versículos y cantos, rótulos con lo demás. Tocar Banner o Rótulos pasa a manual.</p>
+    <div id="vista"><iframe title="Vista previa" src="/unificada?ejemplo"></iframe></div>
+    <p class="nota" id="ahora"></p>
+  </section>
+
+  <section>
+    <h2>Rótulos <small>nombres, grupos y eventos</small></h2>
+    <div id="lista-rotulos"></div>
+    <div class="fila"><input id="rotulo-nuevo" class="crece" maxlength="40" placeholder="Nombre del rótulo nuevo" aria-label="Nombre del rótulo nuevo"><button id="rotulo-crear">+ Rótulo</button></div>
+    <div class="fila"><span class="crece">Franja de fondo</span><button data-subir="franja">Elegir imagen</button><button data-quitar="franja">Quitar</button></div>
+  </section>
+
+  <section>
+    <h2>Escenas y transmisión de OBS</h2>
+    <form id="obs-form">
+      <div class="fila"><input id="obs-host" class="crece" value="127.0.0.1" aria-label="Equipo de OBS"><input id="obs-puerto" type="number" min="1" max="65535" value="4455" style="width:85px" aria-label="Puerto de OBS"></div>
+      <div class="fila"><input id="obs-clave" class="crece" type="password" autocomplete="off" placeholder="Contraseña de OBS" aria-label="Contraseña de OBS"><button class="azul" id="obs-conectar">Conectar</button></div>
+      <label class="fila"><input id="obs-recordar" type="checkbox">Recordar en este equipo y conectar solo</label>
+      <p class="nota">En OBS 28 o posterior: Herramientas → Configuración del servidor WebSocket → Habilitar. «Mostrar información de conexión» da la contraseña.</p>
+    </form>
+    <div id="obs-dentro" hidden>
+      <div class="fila"><button id="transmitir" class="crece">Transmitir</button><button id="grabar" class="crece">Grabar</button><button id="obs-salir">Desconectar</button></div>
+      <details id="monitor"><summary>Ver lo que emite OBS</summary><img alt="Escena al aire en OBS" style="width:100%;border-radius:6px;display:block;margin-top:6px" hidden><p class="nota" id="rendimiento"></p></details>
+      <div class="fila escenas" id="escenas"></div>
+      <h2 style="margin-top:12px">Sonido</h2>
+      <div id="audios"></div>
+    </div>
+    <p class="nota" id="obs-estado" role="status"></p>
+  </section>
+
+  <section>
+    <h2>Cuenta atrás</h2>
+    <div class="fila"><button id="cuenta" class="crece">Iniciar</button></div>
+    <div class="campos" id="campos-cuenta"></div>
+    <p class="nota">Mientras cuenta se ocultan el banner y los rótulos. Al llegar a cero vuelven solos.</p>
+  </section>
+
+  <section>
+    <h2>Cortinilla <small>tapa el cambio de cámara</small></h2>
+    <div class="fila"><button id="cortinilla" class="crece">Tapar</button></div>
+    <div class="campos" id="campos-cortinilla"></div>
+    <div class="fila"><span class="crece">Logo</span><button data-subir="logo">Elegir imagen</button><button data-quitar="logo">Quitar</button></div>
+  </section>
+
+  <section>
+    <h2>Diseño del banner</h2>
+    <div class="fila"><button class="azul crece" id="abrir-editor">Abrir editor con vista previa</button></div>
+    <p class="nota">Ahí eliges fondo de imagen o video, efectos y un diseño aparte para cantos. Lo de abajo cambia al instante el diseño de la Biblia.</p>
+    <div class="campos" id="campos-banner"></div>
+  </section>
+
+  <section>
+    <h2>Fuentes para OBS</h2>
+    <div id="enlaces"></div>
+    <p class="nota">Usa «Unificada» sola, o Banner y Rótulos por separado; no las mezcles en la misma escena. Con OBS conectado, «Añadir» crea la fuente en la escena al aire.</p>
+    <form class="fila" id="web-form"><input id="web-url" class="crece" type="url" required placeholder="https://… (página web como fuente)" aria-label="Dirección de la página web"><button id="web-anadir" disabled>Añadir web</button></form>
+    <details id="qr"><summary>Abrir este panel en el celular (QR)</summary><img alt="Código QR del panel" width="220" height="220" style="display:block;margin:8px auto">
+      <p class="nota">Mismo Wi-Fi que este equipo. El código incluye la clave: compártelo solo con quien deba manejar OBS.</p></details>
+    <details><summary>Copia de los ajustes</summary>
+      <div class="fila"><button id="exportar" class="crece">Exportar</button><button id="importar" class="crece">Importar</button></div>
+      <p class="nota">No incluye las imágenes.</p>
+    </details>
+  </section>
+</main>
+<div id="aviso" role="status" hidden></div>
+<input type="file" id="archivo" hidden>
+<script src="/comun.js"></script>
+<script>
+'use strict';
+async function orden(accion, datos = {}) {
+  try { await api('/api/accion', {method:'POST', body:JSON.stringify({accion, ...datos})}); await leer(); return true; }
+  catch (e) { aviso(e.message); return false; }
+}
+
+// ── Rótulos ──────────────────────────────────────────────────────
+const enPantalla = l => { const i = l.indexOf('|'); return i < 0 ? l.trim() : (l.slice(0, i).trim() + ' ' + l.slice(i + 1).trim()).trim(); };
+const enLista = l => l.slice(l.indexOf('|') + 1).trim();
+const abiertos = new Set();
+function pintarRotulos(rotulos) {
+  $('lista-rotulos').replaceChildren(...rotulos.map((r, i) => {
+    const poner = t => orden('rotulo_al_aire', {indice:i, texto:t});
+    const boton = (t, valor) => { const b = nuevo('button', {textContent:t}); b.dataset.aire = valor; b.onclick = () => poner(valor); return b; };
+    const libre = nuevo('input', {className:'crece', maxLength:200, placeholder:'Escribe y pulsa Enter'}); libre.setAttribute('aria-label', 'Texto para ' + r.nombre);
+    libre.onkeydown = e => { if (e.key === 'Enter' && libre.value.trim()) { poner(libre.value.trim()); libre.value = ''; } };
+    const quitar = nuevo('button', {textContent:'Quitar', onclick:() => poner('')});
+    const area = nuevo('textarea', {value:r.lista.join('\n'), placeholder:'Un nombre por línea\nPastor | Andrés Gómez'}); area.setAttribute('aria-label', 'Lista de ' + r.nombre);
+    const campos = nuevo('div', {className:'campos'});
+    let actual = r;
+    const guardar = d => { actual = {...actual, ...d}; return orden('rotulo_guardar', {indice:i, ajustes:actual}); };
+    formulario(campos, CAMPOS.rotulo, r, d => guardar({...d, lista:actual.lista}));
+    const borrar = nuevo('button', {textContent:'Borrar rótulo'}); borrar.onclick = () => confirmar(borrar, () => { abiertos.clear(); orden('rotulo_borrar', {indice:i}); });
+    const ajustes = nuevo('details', {open:abiertos.has(i)}, nuevo('summary', {textContent:'Lista y ajustes'}), area,
+      nuevo('div', {className:'fila'},
+        nuevo('button', {className:'azul', textContent:'Guardar lista', onclick:async () => { if (await guardar({lista:area.value.split('\n').map(l => l.trim()).filter(Boolean).sort((a, b) => enLista(a).localeCompare(enLista(b), 'es'))})) aviso('Lista guardada'); }}), borrar), campos);
+    ajustes.ontoggle = () => ajustes.open ? abiertos.add(i) : abiertos.delete(i);
+    const nombres = nuevo('div', {className:'nombres'}, ...(r.texto_defecto ? [boton('⌂ ' + r.texto_defecto, r.texto_defecto)] : []), ...r.lista.map(l => boton(enLista(l), enPantalla(l))));
+    const titulo = nuevo('strong', {className:'crece', textContent:r.nombre}), resta = nuevo('output'); resta.dataset.resta = i;
+    const caja = nuevo('div', {className:'rot'}, nuevo('div', {className:'fila'}, titulo, resta, quitar), nombres, nuevo('div', {className:'fila'}, libre), ajustes);
+    caja.dataset.rotulo = i;
+    return caja;
+  }));
+}
+
+// ── Estado ───────────────────────────────────────────────────────
+let estado = null; const pintados = {};
+function siCambia(nombre, seccion, valor, pintar) {
+  const firma = JSON.stringify(valor);
+  if (pintados[nombre] === firma) return;
+  // No se reescribe un formulario mientras alguien lo está usando.
+  if (pintados[nombre] !== undefined && seccion.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  pintados[nombre] = firma; pintar();
+}
+const marcar = (id, activo, clase) => { $(id).classList.toggle(clase, activo); $(id).setAttribute('aria-pressed', activo); };
+function mostrar(e) {
+  estado = e; fuentes = e.fuentes; $('todo').hidden = false; $('caida').hidden = true;
+  const a = e.ajustes, s = e.salida;
+  marcar('auto', a.automatico, 'si'); marcar('capa-banner', s.ver_banner, 'aire'); marcar('capa-rotulos', s.ver_rotulos, 'aire');
+  $('ahora').textContent = e.texto ? 'Proyectando: ' + (e.referencia || e.texto.split('\n')[0]) : 'Nada de texto proyectado. El banner enseña un ejemplo que OBS no ve.';
+  siCambia('banner', $('campos-banner'), a.banner, () => formulario($('campos-banner'), CAMPOS.banner, a.banner, d => orden('banner', {ajustes:{...estado.ajustes.banner, ...d}})));
+  siCambia('cuenta', $('campos-cuenta'), a.cuenta, () => formulario($('campos-cuenta'), CAMPOS.cuenta, a.cuenta, d => orden('cuenta', {ajustes:{...estado.ajustes.cuenta, ...d}})));
+  siCambia('cortinilla', $('campos-cortinilla'), a.cortinilla, () => formulario($('campos-cortinilla'), CAMPOS.cortinilla, a.cortinilla, d => orden('cortinilla', {ajustes:{...estado.ajustes.cortinilla, ...d}})));
+  siCambia('rotulos', $('lista-rotulos'), a.rotulos.map(r => ({...r, al_aire:0})), () => pintarRotulos(a.rotulos));
+  document.querySelectorAll('[data-rotulo]').forEach(c => {
+    const r = s.rotulos[c.dataset.rotulo]; if (!r) return;
+    c.querySelectorAll('[data-aire]').forEach(b => b.classList.toggle('aire', b.dataset.aire === r.texto));
+    c.querySelector('[data-resta]').textContent = r.restante_ms ? Math.ceil(r.restante_ms / 1000) + ' s' : (r.texto || '');
+  });
+  const seg = Math.ceil(s.cuenta.restante_ms / 1000);
+  marcar('cuenta', seg > 0, 'aire'); $('cuenta').textContent = seg ? `Detener (${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')})` : 'Iniciar';
+  marcar('cortinilla', s.cortinilla.activa, 'aire'); $('cortinilla').textContent = s.cortinilla.activa ? 'Destapar' : 'Tapar';
+  document.querySelector('[data-quitar=franja]').disabled = !s.franja; document.querySelector('[data-quitar=logo]').disabled = !s.logo;
+  $('web-anadir').disabled = !obs.listo;
+  siCambia('enlaces', $('enlaces'), [e.ip, e.puerto, !!obs.listo, obs.host], pintarEnlaces);
+}
+async function leer() { mostrar(await (await api('/api/estado')).json()); }
+(async function ciclo() {
+  try { await leer(); } catch (e) { $('caida').hidden = false; $('caida').textContent = e instanceof TypeError ? 'Sin conexión con ReadyShow. Reintentando…' : e.message; }
+  setTimeout(ciclo, 1000);
+})();
+
+$('auto').onclick = () => orden('automatico', {valor:!estado.ajustes.automatico});
+$('capa-banner').onclick = async () => { const s = estado.salida; if (estado.ajustes.automatico) await orden('capa', {capa:'rotulos', valor:s.ver_rotulos}); orden('capa', {capa:'banner', valor:!s.ver_banner}); };
+$('capa-rotulos').onclick = async () => { const s = estado.salida; if (estado.ajustes.automatico) await orden('capa', {capa:'banner', valor:s.ver_banner}); orden('capa', {capa:'rotulos', valor:!s.ver_rotulos}); };
+$('rotulo-crear').onclick = async () => { const t = $('rotulo-nuevo').value.trim(); if (t && await orden('rotulo_nuevo', {nombre:t})) $('rotulo-nuevo').value = ''; };
+$('abrir-editor').onclick = () => open('/editor#clave=' + clave, '_blank');
+$('qr').ontoggle = () => { if ($('qr').open) mostrarQr($('qr').querySelector('img')).catch(e => aviso(e.message)); };
+$('cuenta').onclick = () => orden(estado.salida.cuenta.restante_ms ? 'cuenta_parar' : 'cuenta_iniciar');
+$('cortinilla').onclick = () => orden('cortinilla_al_aire', {valor:!estado.salida.cortinilla.activa});
+
+document.querySelectorAll('[data-subir]').forEach(b => b.onclick = () => elegir('image/png,image/jpeg,image/webp', async f => {
+  if (f.size > 10 * 1024 * 1024) return aviso('La imagen supera los 10 MB.');
+  try { await api('/api/imagen/' + b.dataset.subir, {method:'POST', body:f}); await leer(); aviso('Imagen guardada'); } catch (e) { aviso(e.message); }
+}));
+document.querySelectorAll('[data-quitar]').forEach(b => b.onclick = () => orden('quitar_imagen', {tipo:b.dataset.quitar}));
+$('exportar').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(estado.ajustes, null, 2)], {type:'application/json'}));
+  nuevo('a', {href:url, download:'readyshow-obs.json'}).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('importar').onclick = () => elegir('.json,application/json', async f => {
+  try { const ajustes = JSON.parse(await f.text()); if (!ajustes || !ajustes.banner) throw 0; if (await orden('restaurar', {ajustes})) aviso('Ajustes restaurados'); }
+  catch { aviso('Ese archivo no es una copia de los ajustes de OBS.'); }
+});
+
+// ── Enlaces ──────────────────────────────────────────────────────
+async function copiar(t) {
+  try { await navigator.clipboard.writeText(t); }
+  catch { const a = nuevo('textarea', {value:t}); document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); }
+  aviso('Enlace copiado');
+}
+const esLocal = h => /^(localhost|127\.0\.0\.1|\[?::1\]?)$/.test(h);
+// OBS en otro equipo necesita la IP de este; «localhost» sería él mismo.
+const base = () => obs.listo && !esLocal(obs.host) && esLocal(location.hostname) ? `http://${estado.ip}:${estado.puerto}` : location.origin;
+const FUENTES_OBS = [['Unificada','/unificada','ReadyShow Unificada'],['Banner','/banner','ReadyShow Banner'],['Rótulos','/rotulos','ReadyShow Rótulos'],['Proyección completa','/','ReadyShow Proyección']];
+function pintarEnlaces() {
+  const remoto = `http://${estado.ip}:${estado.puerto}`;
+  $('enlaces').replaceChildren(...FUENTES_OBS.map(([t, ruta, nombre]) => nuevo('div', {className:'enlace'},
+    nuevo('div', {}, t, nuevo('code', {textContent:remoto + ruta})), nuevo('button', {textContent:'Copiar', onclick:() => copiar(remoto + ruta)}),
+    nuevo('button', {textContent:'Añadir', disabled:!obs.listo, onclick:() => anadir(nombre, ruta)}))),
+    nuevo('div', {className:'enlace'}, nuevo('div', {}, 'Este panel', nuevo('code', {textContent:'Paneles → Paneles de navegador personalizados'})), nuevo('button', {textContent:'Copiar', onclick:() => copiar(`${remoto}/panel#clave=${clave}`)}), ''));
+}
+
+// ── OBS WebSocket 5 ──────────────────────────────────────────────
+// SHA-256 propio: crypto.subtle no existe en páginas http de la red local.
+function sha256(bytes) {
+  const primos = []; for (let i = 2; primos.length < 64; i++) if (primos.every(p => i % p)) primos.push(i);
+  const frac = x => ((x - Math.floor(x)) * 4294967296) | 0, K = primos.map(p => frac(Math.cbrt(p))), H = primos.slice(0, 8).map(p => frac(Math.sqrt(p)));
+  const largo = bytes.length, m = new Uint8Array(((largo + 72) >> 6) * 64); m.set(bytes); m[largo] = 128;
+  const v = new DataView(m.buffer); v.setUint32(m.length - 4, largo * 8);
+  const g = (x, k) => (x >>> k) | (x << (32 - k)), w = new Int32Array(64);
+  for (let o = 0; o < m.length; o += 64) {
+    for (let i = 0; i < 64; i++) w[i] = i < 16 ? v.getInt32(o + i * 4) : (g(w[i-2],17) ^ g(w[i-2],19) ^ (w[i-2] >>> 10)) + w[i-7] + (g(w[i-15],7) ^ g(w[i-15],18) ^ (w[i-15] >>> 3)) + w[i-16];
+    let [a,b,c,d,e,f,h,j] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (j + (g(e,6) ^ g(e,11) ^ g(e,25)) + ((e & f) ^ (~e & h)) + K[i] + w[i]) | 0, t2 = ((g(a,2) ^ g(a,13) ^ g(a,22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      j = h; h = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    [a,b,c,d,e,f,h,j].forEach((x, i) => H[i] = (H[i] + x) | 0);
+  }
+  const r = new DataView(new ArrayBuffer(32)); H.forEach((x, i) => r.setInt32(i * 4, x)); return new Uint8Array(r.buffer);
+}
+const hash64 = t => btoa(String.fromCharCode(...sha256(new TextEncoder().encode(t))));
+
+const obs = {ws:null, listo:false, host:'', pedidos:new Map(), n:0, escena:'', querer:false, cambiando:false};
+const estadoObs = t => $('obs-estado').textContent = t;
+function pedir(tipo, datos = {}) {
+  return new Promise((ok, mal) => {
+    if (!obs.ws || obs.ws.readyState !== 1) return mal(new Error('OBS no está conectado.'));
+    const id = String(++obs.n), reloj = setTimeout(() => { obs.pedidos.delete(id); mal(new Error('OBS no respondió.')); }, 6000);
+    obs.pedidos.set(id, {ok, mal, reloj}); obs.ws.send(JSON.stringify({op:6, d:{requestType:tipo, requestId:id, requestData:datos}}));
+  });
+}
+const intentar = p => p.catch(e => aviso(e.message));
+function conectar() {
+  obs.querer = true; obs.host = $('obs-host').value.trim() || '127.0.0.1';
+  let ws; try { ws = new WebSocket(`ws://${obs.host}:${+$('obs-puerto').value || 4455}`, 'obswebsocket.json'); } catch { obs.querer = false; return estadoObs('Revisa el equipo y el puerto de OBS.'); }
+  if (obs.ws) { obs.ws.onclose = null; obs.ws.close(); }
+  obs.ws = ws; estadoObs('Conectando con OBS…');
+  ws.onmessage = ev => {
+    const {op, d} = JSON.parse(ev.data);
+    if (op === 0) {
+      const id = {rpcVersion:1, eventSubscriptions:1 | 4 | 8 | 64}, a = d.authentication;
+      if (a) id.authentication = hash64(hash64($('obs-clave').value + a.salt) + a.challenge);
+      ws.send(JSON.stringify({op:1, d:id}));
+    } else if (op === 2) { obs.listo = true; $('obs-form').hidden = true; $('obs-dentro').hidden = false; estadoObs('OBS conectado.'); recordar(); intentar(todoObs()); }
+    else if (op === 5) evento(d.eventType, d.eventData || {});
+    else if (op === 7) { const p = obs.pedidos.get(d.requestId); if (!p) return; obs.pedidos.delete(d.requestId); clearTimeout(p.reloj);
+      if (d.requestStatus.result) p.ok(d.responseData || {}); else p.mal(Object.assign(new Error('OBS: ' + (d.requestStatus.comment || 'no se pudo hacer.')), {codigo:d.requestStatus.code})); }
+  };
+  ws.onclose = ev => {
+    obs.listo = false; obs.pedidos.forEach(p => { clearTimeout(p.reloj); p.mal(new Error('Se perdió la conexión con OBS.')); }); obs.pedidos.clear();
+    $('obs-form').hidden = false; $('obs-dentro').hidden = true;
+    if (ev.code === 4009) { obs.querer = false; return estadoObs('La contraseña de OBS no es correcta.'); }
+    if (!obs.querer) return estadoObs('Desconectado.');
+    estadoObs('OBS no responde. ¿Está abierto y con el servidor WebSocket habilitado? Reintentando…'); setTimeout(() => obs.querer && obs.ws === ws && conectar(), 4000);
+  };
+}
+function recordar() {
+  if ($('obs-recordar').checked) memoria.setItem('readyshow-obs', JSON.stringify({h:$('obs-host').value, p:$('obs-puerto').value, c:$('obs-clave').value})); else memoria.removeItem('readyshow-obs');
+}
+$('obs-form').onsubmit = e => { e.preventDefault(); conectar(); };
+$('obs-salir').onclick = () => { obs.querer = false; memoria.removeItem('readyshow-obs'); obs.ws.close(); };
+
+async function todoObs() {
+  await Promise.all([verEscenas(), verAudio(), verSalidas()]);
+}
+async function verEscenas() {
+  const r = await pedir('GetSceneList'); obs.escena = r.currentProgramSceneName;
+  $('escenas').replaceChildren(...r.scenes.slice().sort((a, b) => b.sceneIndex - a.sceneIndex).map(s => { const b = nuevo('button', {textContent:s.sceneName, onclick:() => cambiarEscena(s.sceneName)}); b.dataset.escena = s.sceneName; return b; }));
+  marcarEscena();
+}
+const marcarEscena = () => document.querySelectorAll('[data-escena]').forEach(b => { b.classList.toggle('aire', b.dataset.escena === obs.escena); b.setAttribute('aria-pressed', b.dataset.escena === obs.escena); });
+async function cambiarEscena(sceneName) {
+  if (obs.cambiando || sceneName === obs.escena) return;
+  const c = estado.ajustes.cortinilla, tapar = c.con_escenas && !estado.salida.cortinilla.activa;
+  obs.cambiando = true;
+  try {
+    // El margen cubre lo que tarda la fuente en enterarse (sondea cada 150 ms).
+    const puesta = tapar && await orden('cortinilla_al_aire', {valor:true, max_ms:c.entrada_ms + 4000});
+    if (puesta) await pausa(c.entrada_ms + 350);
+    await pedir('SetCurrentProgramScene', {sceneName});
+    if (puesta) await pausa(500);
+  } catch (e) { aviso(e.message); }
+  finally { if (tapar) await orden('cortinilla_al_aire', {valor:false}); obs.cambiando = false; }
+}
+async function verAudio() {
+  const {inputs} = await pedir('GetInputList');
+  const filas = await Promise.all(inputs.map(async ({inputName}) => {
+    try { const [m, v] = await Promise.all([pedir('GetInputMute', {inputName}), pedir('GetInputVolume', {inputName})]); return {inputName, m:m.inputMuted, v:v.inputVolumeMul}; } catch { return null; }
+  }));
+  $('audios').replaceChildren(...filas.filter(Boolean).map(({inputName, m, v}) => {
+    const fila = nuevo('div', {className:'audio'}), silencio = nuevo('button'), vol = nuevo('input', {type:'range', min:0, max:1, step:.01});
+    vol.setAttribute('aria-label', 'Volumen de ' + inputName); fila.dataset.audio = inputName;
+    fila.mudo = x => { silencio.textContent = x ? 'Mudo' : 'Suena'; silencio.classList.toggle('aire', x); };
+    // Curva cúbica, como la del mezclador de OBS.
+    fila.volumen = x => { if (document.activeElement !== vol) vol.value = Math.cbrt(Math.min(1, x)); };
+    fila.mudo(m); vol.value = Math.cbrt(Math.min(1, v));
+    silencio.onclick = () => intentar(pedir('ToggleInputMute', {inputName}));
+    vol.oninput = () => intentar(pedir('SetInputVolume', {inputName, inputVolumeMul:vol.value ** 3}));
+    fila.append(nuevo('span', {textContent:inputName, title:inputName}), vol, silencio); return fila;
+  }));
+  if (!$('audios').children.length) $('audios').textContent = 'OBS no tiene fuentes de sonido.';
+}
+const salida = (id, activo, si, no) => { delete $(id).dataset.seguro; marcar(id, activo, 'aire'); $(id).textContent = activo ? si : no; };
+async function verSalidas() {
+  const [t, g] = await Promise.all([pedir('GetStreamStatus'), pedir('GetRecordStatus')]);
+  salida('transmitir', t.outputActive, '● Transmitiendo', 'Transmitir'); salida('grabar', g.outputActive, '● Grabando', 'Grabar');
+}
+$('transmitir').onclick = e => confirmar(e.target, () => intentar(pedir('ToggleStream').then(verSalidas)));
+$('grabar').onclick = e => confirmar(e.target, () => intentar(pedir('ToggleRecord').then(verSalidas)));
+function evento(tipo, d) {
+  const fila = d.inputName && document.querySelector(`[data-audio="${CSS.escape(d.inputName)}"]`);
+  if (tipo === 'CurrentProgramSceneChanged') { obs.escena = d.sceneName; marcarEscena(); }
+  else if (/^Scene(ListChanged|NameChanged|Created|Removed)$/.test(tipo)) intentar(verEscenas());
+  else if (/^Input(Created|Removed|NameChanged)$/.test(tipo)) intentar(verAudio());
+  else if (tipo === 'InputMuteStateChanged' && fila) fila.mudo(d.inputMuted);
+  else if (tipo === 'InputVolumeChanged' && fila) fila.volumen(d.inputVolumeMul);
+  else if (/^(Stream|Record)StateChanged$/.test(tipo)) intentar(verSalidas());
+}
+async function anadir(inputName, ruta, url = base() + ruta) {
+  try {
+    const {baseWidth:width, baseHeight:height} = await pedir('GetVideoSettings'), sceneName = obs.escena;
+    const {sceneItems} = await pedir('GetSceneItemList', {sceneName});
+    if (sceneItems.some(i => i.sourceName === inputName)) return aviso(`«${sceneName}» ya tiene ${inputName}.`);
+    const inputSettings = {url, width, height, fps_custom:true, fps:30, reroute_audio:ruta === '/'};
+    try { await pedir('CreateInput', {sceneName, inputName, inputKind:'browser_source', inputSettings, sceneItemEnabled:true}); }
+    catch (e) {
+      if (e.codigo !== 601) throw e; // ya existe en otra escena: se reutiliza
+      await pedir('SetInputSettings', {inputName, inputSettings}); await pedir('CreateSceneItem', {sceneName, sourceName:inputName});
+    }
+    aviso(`${inputName} añadida a «${sceneName}».`);
+  } catch (e) { aviso(e.message); }
+}
+$('web-form').onsubmit = e => {
+  e.preventDefault(); const u = new URL($('web-url').value);
+  if (!/^https?:$/.test(u.protocol)) return aviso('La dirección debe empezar por http:// o https://');
+  anadir('Web ' + u.hostname, '', u.href);
+};
+// Una imagen por segundo, y solo con la sección abierta: es para vigilar, no para grabar.
+(async function vigilar() {
+  if ($('monitor').open && obs.listo && !document.hidden) try {
+    const [f, e] = await Promise.all([pedir('GetSourceScreenshot', {sourceName:obs.escena, imageFormat:'jpg', imageWidth:480, imageCompressionQuality:60}), pedir('GetStats')]);
+    const i = $('monitor').querySelector('img'); if (/^data:image\//.test(f.imageData)) { i.src = f.imageData; i.hidden = false; }
+    const perdidos = e.outputTotalFrames ? e.outputSkippedFrames / e.outputTotalFrames * 100 : 0;
+    $('rendimiento').textContent = `Procesador de OBS ${e.cpuUsage.toFixed(1)} % · ${e.activeFps.toFixed(0)} cuadros/s · ${perdidos.toFixed(1)} % perdidos`;
+  } catch (e) { $('rendimiento').textContent = e.message; }
+  setTimeout(vigilar, 1000);
+})();
+try { const g = JSON.parse(memoria.getItem('readyshow-obs')); if (g) { $('obs-host').value = g.h; $('obs-puerto').value = g.p; $('obs-clave').value = g.c; $('obs-recordar').checked = true; conectar(); } } catch {}
+</script>
+</body>
+</html>

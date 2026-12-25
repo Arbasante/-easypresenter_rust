@@ -1,0 +1,27 @@
+:root { color-scheme:dark; --f:#14181d; --s:#1d232a; --c:#28303a; --b:#38424e; --t:#eef2f6; --m:#a3b0bd; --a:#2f8fe0; --r:#d23b33; --v:#2e9d5b; }
+@media (prefers-color-scheme:light) { :root { color-scheme:light; --f:#eef1f4; --s:#fff; --c:#e8ecf0; --b:#cbd3db; --t:#17202a; --m:#566472; --a:#0b69b7; --r:#b3261e; --v:#1c7a43; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--f); color:var(--t); font:14px/1.4 "Segoe UI",Roboto,"Noto Sans",Arial,sans-serif; }
+section { background:var(--s); border-radius:8px; padding:12px; min-width:0; }
+h2 { font-size:14px; margin:0 0 8px; }
+h2 small { font-weight:400; color:var(--m); }
+button,input,select,textarea { font:inherit; color:inherit; background:var(--c); border:1px solid var(--b); border-radius:6px; padding:6px 9px; min-width:0; }
+button { cursor:pointer; }
+button:hover { border-color:var(--a); }
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible { outline:2px solid var(--a); outline-offset:1px; }
+button.si { background:var(--v); border-color:var(--v); color:#fff; }
+button.aire { background:var(--r); border-color:var(--r); color:#fff; }
+button.azul { background:#1b6fb5; border-color:#1b6fb5; color:#fff; }
+button:disabled { opacity:.5; cursor:default; }
+.fila { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:6px 0; }
+.fila > .crece { flex:1 1 120px; }
+.campos { display:grid; grid-template-columns:auto minmax(0,1fr) 44px; gap:6px 8px; align-items:center; margin-top:8px; }
+.campos > label { color:var(--m); }
+.campos > .dos { grid-column:2/4; width:100%; }
+.campos input[type=range] { width:100%; padding:0; }
+.campos input[type=color] { height:30px; padding:2px; }
+.campos input[type=checkbox] { justify-self:start; width:18px; height:18px; }
+output { font-variant-numeric:tabular-nums; color:var(--m); text-align:right; font-size:12px; }
+#aviso { position:fixed; left:50%; bottom:14px; transform:translateX(-50%); background:var(--t); color:var(--f); padding:8px 14px; border-radius:6px; max-width:92vw; z-index:9; }
+#caida { background:var(--r); color:#fff; padding:8px 12px; text-align:center; }
+[hidden] { display:none !important; }

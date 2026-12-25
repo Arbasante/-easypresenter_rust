@@ -1,17 +1,22 @@
 #![windows_subsystem = "windows"]
 mod bible_seed;
 mod data_paths;
+mod easyworship;
+mod libreoffice;
+mod media_path;
 mod memory_policy;
+mod obs_panel;
 mod obs_server;
 mod online_backup;
+mod pantallas;
 mod remote_control;
 use obs_server::EstadoOverlay;
 mod preview_resolution;
 mod projector_window;
+mod qr;
 mod text_clipboard;
 mod windows_runtime;
 use directories::ProjectDirs;
-use display_info::DisplayInfo;
 use lru::LruCache;
 use rayon::prelude::*;
 use regex::Regex;
@@ -589,16 +594,18 @@ fn trim(s: &str) -> String {
     s.trim().to_string()
 }
 
-#[inline]
 fn normalizar(texto: &str) -> String {
     texto
         .chars()
+        // Tildes separadas de su letra (texto pegado desde macOS o algunos PDF).
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| match c {
-            'á' | 'Á' => 'a',
-            'é' | 'É' => 'e',
-            'í' | 'Í' => 'i',
-            'ó' | 'Ó' => 'o',
-            'ú' | 'Ú' => 'u',
+            'á' | 'Á' | 'à' | 'À' => 'a',
+            'é' | 'É' | 'è' | 'È' => 'e',
+            'í' | 'Í' | 'ì' | 'Ì' => 'i',
+            'ó' | 'Ó' | 'ò' | 'Ò' => 'o',
+            'ú' | 'Ú' | 'ù' | 'Ù' | 'ü' | 'Ü' => 'u',
+            'ñ' | 'Ñ' => 'n',
             _ => c.to_ascii_lowercase(),
         })
         .collect()
@@ -607,6 +614,63 @@ fn normalizar(texto: &str) -> String {
 #[inline]
 fn color_a_hex(c: slint::Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+}
+
+/// Código QR listo para mostrar; vacío si el enlace no cabe.
+pub(crate) fn imagen_qr(enlace: &str) -> slint::Image {
+    let Some(codigo) = qr::Qr::nuevo(enlace) else {
+        return slint::Image::default();
+    };
+    let (lado, grises) = codigo.pixeles(6);
+    let rgb: Vec<u8> = grises.into_iter().flat_map(|g| [g; 3]).collect();
+    slint::Image::from_rgb8(SharedPixelBuffer::clone_from_slice(
+        &rgb,
+        lado as u32,
+        lado as u32,
+    ))
+}
+
+/// Abre la dirección en una ventana propia, sin barra de direcciones ni pestañas.
+/// Devuelve false si no hay un navegador que lo permita: entonces se usa el normal.
+fn abrir_como_ventana(url: &str) -> bool {
+    let mut programas: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "windows") {
+        for variable in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(variable).map(PathBuf::from) {
+                programas.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
+                programas.push(base.join(r"Google\Chrome\Application\chrome.exe"));
+            }
+        }
+        programas.retain(|p| p.is_file());
+    } else {
+        programas.extend(
+            [
+                "google-chrome",
+                "chromium",
+                "chromium-browser",
+                "microsoft-edge",
+                "brave-browser",
+            ]
+            .map(PathBuf::from),
+        );
+    }
+    programas.iter().any(|programa| {
+        let proceso = std::process::Command::new(programa)
+            .arg(format!("--app={url}"))
+            .arg("--window-size=1360,860")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match proceso {
+            Ok(mut hijo) => {
+                // Se espera aparte para no dejar procesos zombis en Linux.
+                thread::spawn(move || hijo.wait());
+                true
+            }
+            Err(_) => false,
+        }
+    })
 }
 
 fn content_type_desde_extension(path: &str) -> &'static str {
@@ -635,6 +699,29 @@ fn buscar_libro_inteligente(query: &str) -> Option<(i32, String)> {
         }
     }
     None
+}
+
+/// Nombre del libro dentro de una búsqueda: "Juan 3:16" -> "juan", "1 ju" -> "1 ju".
+fn libro_de_busqueda(busqueda: &str) -> String {
+    let normalizada = normalizar(busqueda.trim());
+    let libro =
+        normalizada.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':' || c.is_whitespace());
+    // Con solo un número ("1") se buscan los libros numerados.
+    if libro.is_empty() {
+        normalizada
+    } else {
+        libro.to_string()
+    }
+}
+
+/// "j" encuentra Josué, Juan y también 1 Juan: el número inicial es opcional.
+fn libro_coincide(nombre: &str, busqueda: &str) -> bool {
+    let buscado = libro_de_busqueda(busqueda);
+    let nombre = normalizar(nombre);
+    nombre.starts_with(&buscado)
+        || nombre
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c.is_whitespace())
+            .starts_with(&buscado)
 }
 
 #[inline]
@@ -722,6 +809,14 @@ fn load_image_fondo_cached(
     let mut lock = cache.lock().unwrap();
     lock.insert(path.to_string(), img.clone());
     Some(img)
+}
+
+/// Imagen a resolución completa y sin caché: solo vive mientras se proyecta.
+fn cargar_imagen_completa(path: &str) -> Option<slint::Image> {
+    let imagen = image::open(path).ok()?.into_rgba8();
+    let pixeles =
+        SharedPixelBuffer::clone_from_slice(imagen.as_raw(), imagen.width(), imagen.height());
+    Some(slint::Image::from_rgba8(pixeles))
 }
 
 /// Caché independiente por resolución para las previsualizaciones de imágenes.
@@ -840,8 +935,10 @@ fn archivo_existe(path: &str) -> bool {
 /// frame negro/logo inicial. Prueba varios puntos de tiempo en orden
 /// y se queda con el primero que no sea prácticamente negro.
 fn generar_miniatura_video(ruta: &str, tam: u32) -> Option<image::DynamicImage> {
-    let path = std::path::Path::new(ruta).canonicalize().ok()?;
-    let uri = gst::glib::filename_to_uri(&path, None).ok()?;
+    if !archivo_existe(ruta) {
+        return None;
+    }
+    let uri = gst::glib::filename_to_uri(media_path::ruta_absoluta(ruta), None).ok()?;
 
     let pipeline = gst::ElementFactory::make("playbin")
         .property("uri", &uri)
@@ -1021,6 +1118,43 @@ fn actualizar_favoritos(ui: &AppWindow, favoritos: Vec<FavoritoItem>) {
 }
 
 /// Muestra un aviso breve (3s) en el banner inferior de la UI.
+/// Letra sin tildes, signos ni saltos, para reconocer un canto ya guardado.
+fn huella_texto(texto: &str) -> String {
+    normalizar(texto)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|palabra| !palabra.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct ResumenImportacion {
+    nuevos: usize,
+    /// De los nuevos, los que entraron como «Título (EasyWorship)».
+    renombrados: usize,
+    repetidos: usize,
+    sin_letra: usize,
+}
+
+impl ResumenImportacion {
+    fn mensaje(&self) -> String {
+        let mut texto = format!("EasyWorship: {} cantos importados", self.nuevos);
+        if self.renombrados > 0 {
+            texto += &format!(
+                " ({} con «(EasyWorship)» porque ya tenías ese título con otra letra)",
+                self.renombrados
+            );
+        }
+        if self.repetidos > 0 {
+            texto += &format!(". {} ya los tenías", self.repetidos);
+        }
+        if self.sin_letra > 0 {
+            texto += &format!(". {} sin letra, omitidos", self.sin_letra);
+        }
+        texto + "."
+    }
+}
+
 fn mostrar_aviso(ui_weak: &slint::Weak<AppWindow>, mensaje: &str) {
     if let Some(ui) = ui_weak.upgrade() {
         ui.set_aviso_mensaje(SharedString::from(mensaje));
@@ -1197,17 +1331,15 @@ impl AppState {
                 "BibliaJubileo" => ("JUB", "Biblia del Jubileo", 10),
                 "BibliadelOso1573" => ("OSO", "Biblia del Oso 1573", 11),
                 "ReinaValeraAntigua" => ("RVA", "Reina Valera Antigua", 12),
-                _ => {
-                    let s = if nombre_bd.len() >= 4 {
-                        &nombre_bd[0..4]
-                    } else {
-                        &nombre_bd
-                    };
-                    ("", s, 999)
-                }
+                _ => ("", nombre_bd.as_str(), 999),
             };
             let sigla_final = if sigla.is_empty() {
-                nombre_comp.to_uppercase()
+                // Por caracteres: cortar por bytes fallaba con nombres como "Católica".
+                nombre_comp
+                    .chars()
+                    .take(4)
+                    .collect::<String>()
+                    .to_uppercase()
             } else {
                 sigla.to_string()
             };
@@ -1308,20 +1440,12 @@ impl AppState {
         .collect()
     }
 
+    /// Ignora tildes y mayúsculas, algo que LIKE de SQLite no hace fuera de ASCII.
     fn get_cantos_filtrados(&self, busqueda: &str) -> Vec<CantoDB> {
-        let mut stmt = self
-            .cantos_db
-            .prepare_cached("SELECT id, titulo FROM cantos WHERE titulo LIKE ? ORDER BY titulo")
-            .unwrap();
-        stmt.query_map([format!("%{}%", busqueda)], |row| {
-            Ok(CantoDB {
-                id: row.get(0)?,
-                titulo: row.get(1)?,
-            })
-        })
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect()
+        let busqueda = normalizar(busqueda.trim());
+        let mut cantos = self.get_all_cantos();
+        cantos.retain(|canto| normalizar(&canto.titulo).contains(&busqueda));
+        cantos
     }
 
     fn get_canto_titulo(&self, id: i32) -> String {
@@ -1350,91 +1474,120 @@ impl AppState {
         .collect()
     }
 
-    fn insert_diapositivas_intern(&self, canto_id: i32, letra: &str) {
-        let _ = self.cantos_db.execute_batch("BEGIN TRANSACTION;");
-        let Ok(mut stmt) = self
+    fn insert_diapositivas_intern(&self, canto_id: i32, letra: &str) -> Result<()> {
+        let mut stmt = self
             .cantos_db
-            .prepare_cached("INSERT INTO diapositivas (canto_id, orden, texto) VALUES (?, ?, ?)")
-        else {
-            let _ = self.cantos_db.execute_batch("ROLLBACK;");
-            eprintln!(
-                "No se pudo preparar el INSERT de diapositivas para canto_id={}",
-                canto_id
-            );
-            return;
-        };
-        let mut orden = 1i32;
-        for estrofa in letra.split("\n\n") {
-            let texto = trim(estrofa);
-            if !texto.is_empty() {
-                if stmt
-                    .execute(rusqlite::params![canto_id, orden, texto])
-                    .is_err()
-                {
-                    eprintln!(
-                        "No se pudo insertar la estrofa {} del canto_id={}",
-                        orden, canto_id
-                    );
-                    continue;
-                }
-                orden += 1;
-            }
+            .prepare_cached("INSERT INTO diapositivas (canto_id, orden, texto) VALUES (?, ?, ?)")?;
+        let estrofas = letra.split("\n\n").map(str::trim);
+        for (orden, texto) in (1i32..).zip(estrofas.filter(|texto| !texto.is_empty())) {
+            stmt.execute(rusqlite::params![canto_id, orden, texto])?;
         }
-        let _ = self.cantos_db.execute_batch("COMMIT;");
+        Ok(())
     }
 
-    fn add_canto(&self, titulo: &str, letra: &str) -> bool {
-        if self
-            .cantos_db
-            .execute(
-                "INSERT INTO cantos (titulo, tono, categoria) VALUES (?, '', 'Personalizado')",
-                [titulo],
-            )
-            .is_err()
-        {
-            eprintln!(
-                "No se pudo insertar el canto '{}': la base de datos estaba ocupada.",
-                titulo
-            );
-            return false;
+    /// Título y estrofas se guardan juntos o no se guarda nada: si algo falla, la
+    /// transacción se revierte y el canto conserva su letra anterior.
+    fn guardar_canto(&self, id: Option<i32>, titulo: &str, letra: &str) -> Result<()> {
+        let tx = self.cantos_db.unchecked_transaction()?;
+        let id = match id {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE cantos SET titulo = ? WHERE id = ?",
+                    rusqlite::params![titulo, id],
+                )?;
+                tx.execute("DELETE FROM diapositivas WHERE canto_id = ?", [id])?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO cantos (titulo, tono, categoria) VALUES (?, '', 'Personalizado')",
+                    [titulo],
+                )?;
+                tx.last_insert_rowid() as i32
+            }
+        };
+        self.insert_diapositivas_intern(id, letra)?;
+        tx.commit()
+    }
+
+    /// Añade los cantos de EasyWorship sin tocar los existentes: o entran todos o ninguno.
+    fn importar_easyworship(
+        &self,
+        cantos: &[easyworship::CantoEw],
+    ) -> Result<ResumenImportacion> {
+        let mut existentes: HashMap<String, Vec<String>> = HashMap::new();
+        for canto in self.get_all_cantos() {
+            let letra: Vec<String> = self
+                .get_canto_diapositivas(canto.id)
+                .into_iter()
+                .map(|d| d.texto)
+                .collect();
+            existentes
+                .entry(huella_texto(&canto.titulo))
+                .or_default()
+                .push(huella_texto(&letra.join(" ")));
         }
-        self.insert_diapositivas_intern(self.cantos_db.last_insert_rowid() as i32, letra);
-        true
+        let mut resumen = ResumenImportacion::default();
+        let tx = self.cantos_db.unchecked_transaction()?;
+        for canto in cantos {
+            if canto.letra.is_empty() {
+                resumen.sin_letra += 1;
+                continue;
+            }
+            let base = if canto.titulo.is_empty() {
+                canto.letra.lines().next().unwrap_or_default()
+            } else {
+                &canto.titulo
+            };
+            let letra = huella_texto(&canto.letra);
+            let ocupado = existentes.get(&huella_texto(base));
+            let mut titulo = base.to_string();
+            if ocupado.is_some() {
+                titulo += " (EasyWorship)";
+            }
+            let clave = huella_texto(&titulo);
+            if [ocupado, existentes.get(&clave)]
+                .into_iter()
+                .flatten()
+                .any(|letras| letras.contains(&letra))
+            {
+                resumen.repetidos += 1;
+                continue;
+            }
+            resumen.renombrados += usize::from(ocupado.is_some());
+            tx.execute(
+                "INSERT INTO cantos (titulo, tono, categoria) VALUES (?, '', 'EasyWorship')",
+                [&titulo],
+            )?;
+            self.insert_diapositivas_intern(tx.last_insert_rowid() as i32, &canto.letra)?;
+            existentes.entry(clave).or_default().push(letra);
+            resumen.nuevos += 1;
+        }
+        tx.commit()?;
+        Ok(resumen)
+    }
+    fn add_canto(&self, titulo: &str, letra: &str) -> bool {
+        self.guardar_canto(None, titulo, letra)
+            .inspect_err(|error| eprintln!("No se pudo insertar el canto '{titulo}': {error}"))
+            .is_ok()
     }
 
     fn update_canto(&self, id: i32, titulo: &str, letra: &str) -> bool {
-        if self
-            .cantos_db
-            .execute(
-                "UPDATE cantos SET titulo = ? WHERE id = ?",
-                rusqlite::params![titulo, id],
-            )
-            .is_err()
-        {
-            eprintln!(
-                "No se pudo actualizar el canto id={}: la base de datos estaba ocupada.",
-                id
-            );
-            return false;
-        }
-        if self
-            .cantos_db
-            .execute("DELETE FROM diapositivas WHERE canto_id = ?", [id])
-            .is_err()
-        {
-            return false;
-        }
-        self.insert_diapositivas_intern(id, letra);
-        true
+        self.guardar_canto(Some(id), titulo, letra)
+            .inspect_err(|error| eprintln!("No se pudo actualizar el canto id={id}: {error}"))
+            .is_ok()
     }
 
     fn delete_canto(&self, id: i32) {
-        self.cantos_db
-            .execute("DELETE FROM diapositivas WHERE canto_id = ?", [id])
-            .unwrap();
-        self.cantos_db
-            .execute("DELETE FROM cantos WHERE id = ?", [id])
-            .unwrap();
+        let resultado = (|| -> Result<()> {
+            let tx = self.cantos_db.unchecked_transaction()?;
+            tx.execute("DELETE FROM diapositivas WHERE canto_id = ?", [id])?;
+            tx.execute("DELETE FROM cantos WHERE id = ?", [id])?;
+            tx.commit()
+        })();
+        if let Err(error) = resultado {
+            eprintln!("No se pudo eliminar el canto id={id}: {error}");
+        }
     }
 
     // OPT-8: Consulta combinada — obtiene IDs de cantos favoritos Y todos los favoritos
@@ -1865,6 +2018,16 @@ fn mover_proyector_a_pantalla(
             thread::sleep(std::time::Duration::from_millis(delay_ms));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(p) = p_clone.upgrade() {
+                    let (x, y, width, height) =
+                        projector_window::monitor_bounds(p.window(), (x, y))
+                            .unwrap_or((x, y, width, height));
+                    // Una ventana maximizada no cambia de monitor hasta restaurarla.
+                    let actual = p.window().position();
+                    let en_destino = (x..x + width as i32).contains(&actual.x)
+                        && (y..y + height as i32).contains(&actual.y);
+                    if !en_destino {
+                        p.window().set_maximized(false);
+                    }
                     p.window().set_position(slint::PhysicalPosition::new(x, y));
                     p.window().set_size(slint::PhysicalSize::new(width, height));
                     if es_ultimo {
@@ -1925,6 +2088,67 @@ fn buscar_tamano_optimo(
 }
 
 const FONT_SIZE_MAXIMO: f32 = 130.0;
+
+/// Vuelve a detectar los monitores. Si la detección falla conserva el último resultado.
+fn actualizar_pantalla_proyeccion(
+    destino: &Mutex<Option<(i32, i32, u32, u32)>>,
+    roles: &Mutex<HashMap<i32, i32>>,
+) {
+    match pantallas::detectar() {
+        Ok(lista) => {
+            let elegida = pantallas::elegir_proyector(&lista, &roles.lock().unwrap());
+            *destino.lock().unwrap() = elegida.map(|p| (p.x, p.y, p.width, p.height));
+        }
+        Err(error) => println!("No se pudieron detectar pantallas: {error}"),
+    }
+}
+
+/// Área de proyección en píxeles lógicos. Con la ventana visible manda su tamaño real;
+/// antes de abrirla se usa el monitor detectado y se corrige en `area_cambiada`.
+fn area_proyeccion(p: &ProjectorWindow, info: Option<(i32, i32, u32, u32)>) -> (f32, f32) {
+    let ventana = p.window();
+    let size = ventana.size();
+    if ventana.is_visible() && size.width > 0 && size.height > 0 {
+        return pantallas::tamano_logico(size.width, size.height, ventana.scale_factor());
+    }
+    info.map_or((1920.0, 1080.0), |(_, _, w, h)| (w as f32, h as f32))
+}
+
+fn ajustar_letra_proyectada(
+    ui: &AppWindow,
+    p: &ProjectorWindow,
+    medidor: &MedidorWindow,
+    info: Option<(i32, i32, u32, u32)>,
+) {
+    let texto = p.get_texto_proyeccion();
+    if texto.is_empty() {
+        return;
+    }
+    let (ancho, alto) = area_proyeccion(p, info);
+    let es_versiculo = !p.get_referencia().is_empty();
+    let escala = if es_versiculo {
+        ui.get_biblias_font_scale()
+    } else {
+        ui.get_cantos_font_scale()
+    };
+    let calcular = if es_versiculo {
+        calcular_font_size_versiculo
+    } else {
+        calcular_font_size_canto
+    };
+    p.set_tamano_letra(calcular(
+        medidor,
+        &texto,
+        ancho,
+        alto,
+        escala,
+        ui.get_margen_izquierdo(),
+        ui.get_margen_derecho(),
+        ui.get_margen_superior(),
+        ui.get_margen_inferior(),
+        &ui.get_proyeccion_font_family(),
+    ));
+}
 
 /// Tamaño de fuente para CANTOS, usando medición real vía Slint.
 /// `p` es la ventana del proyector, que expone `invoke_medir_altura`
@@ -2067,10 +2291,13 @@ impl NativeVideoPlayer {
         self.pausado_por_usuario.store(false, Ordering::Release);
         self.generacion.fetch_add(1, Ordering::AcqRel);
         let mi_generacion = self.generacion.load(Ordering::Acquire);
-        let path = std::path::Path::new(ruta)
-            .canonicalize()
-            .unwrap_or_else(|_| std::path::PathBuf::from(ruta));
-        let uri = gst::glib::filename_to_uri(&path, None).unwrap();
+        let uri = match gst::glib::filename_to_uri(media_path::ruta_absoluta(ruta), None) {
+            Ok(uri) => uri,
+            Err(error) => {
+                eprintln!("No se pudo abrir el video {ruta}: {error}");
+                return;
+            }
+        };
         let pipeline = gst::ElementFactory::make("playbin")
             .property("uri", &uri)
             .build()
@@ -2099,7 +2326,12 @@ impl NativeVideoPlayer {
                 "caps",
                 &gst::Caps::builder("video/x-raw")
                     .field("format", "RGBA")
-                    .field("width", resolucion_fondo_proyeccion() as i32)
+                    // Rango: reduce los videos grandes sin ampliar por CPU los pequeños;
+                    // la tarjeta gráfica ya los ajusta a la pantalla.
+                    .field(
+                        "width",
+                        gst::IntRange::<i32>::new(1, resolucion_fondo_proyeccion() as i32),
+                    )
                     // Sin PAR 1/1, videoscale conserva el ancho pedido y compensa
                     // con píxeles no cuadrados, que Slint dibuja aplastados.
                     .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
@@ -2152,27 +2384,10 @@ impl NativeVideoPlayer {
                         Ok(s) => s,
                         Err(_) => return Ok(gst::FlowSuccess::Ok),
                     };
-                    let buffer = sample.buffer().unwrap();
-                    let caps = sample.caps().unwrap();
-                    if cached_video_info
-                        .as_ref()
-                        .is_none_or(|(cached_caps, _)| cached_caps.as_ref() != caps)
-                    {
-                        cached_video_info = Some((
-                            caps.to_owned(),
-                            gst_video::VideoInfo::from_caps(caps).unwrap(),
-                        ));
-                    }
-                    let info = &cached_video_info.as_ref().unwrap().1;
-                    let map = buffer.map_readable().unwrap();
-                    let mut pixel_buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
-                        info.width(),
-                        info.height(),
-                    );
-
-                    pixel_buffer
-                        .make_mut_bytes()
-                        .copy_from_slice(map.as_slice());
+                    let Some(pixel_buffer) = preview_pixel_buffer(&sample, &mut cached_video_info)
+                    else {
+                        return Ok(gst::FlowSuccess::Ok);
+                    };
 
                     let proj_clone = proj_weak.clone();
                     let es_bib = es_biblioteca;
@@ -2270,10 +2485,13 @@ impl NativeVideoPlayer {
 
     pub fn reproducir_preview(&mut self, ruta: &str, ui_weak: slint::Weak<AppWindow>, height: u32) {
         self.detener();
-        let path = std::path::Path::new(ruta)
-            .canonicalize()
-            .unwrap_or_else(|_| std::path::PathBuf::from(ruta));
-        let uri = gst::glib::filename_to_uri(&path, None).unwrap();
+        let uri = match gst::glib::filename_to_uri(media_path::ruta_absoluta(ruta), None) {
+            Ok(uri) => uri,
+            Err(error) => {
+                eprintln!("No se pudo abrir el video {ruta}: {error}");
+                return;
+            }
+        };
         let pipeline = gst::ElementFactory::make("playbin")
             .property("uri", &uri)
             .build()
@@ -2675,14 +2893,11 @@ fn actualizar_overlay_estilos(
             }
         };
         if let Some(ruta) = ruta {
-            if let Ok(bytes) = std::fs::read(&ruta) {
+            if e.usar_imagen(&ruta, content_type_desde_extension(&ruta)) {
                 e.fondo_tipo = "imagen".to_string();
-                e.fondo_imagen_content_type = content_type_desde_extension(&ruta).to_string();
-                e.fondo_imagen_bytes = bytes.into();
                 e.fondo_opacity = opacity;
                 e.fondo_ajuste = "cover".to_string();
                 e.color_texto = color_a_hex(font_color);
-                e.fondo_version += 1;
                 return;
             }
         }
@@ -2799,66 +3014,22 @@ fn instalar_libreoffice(ui_weak: &slint::Weak<AppWindow>) -> bool {
     }
 }
 
-/// WINDOWS: descarga el .msi oficial y lo instala en modo silencioso.
+/// WINDOWS: descarga el .msi oficial vigente, lo verifica y lo instala.
 /// Dispara UAC una vez (normal, como instalar cualquier programa).
 fn instalar_libreoffice_windows(ui_weak: &slint::Weak<AppWindow>) -> bool {
-    // ⚠️ Verifica la URL/versión vigente en https://www.libreoffice.org/download/download/
-    let url = "https://mirrors.atlas.net.co/tdf/libreoffice/stable/26.2.5/win/x86_64/LibreOffice_26.2.5_Win_x86-64.msi";
-    let tmp_msi = std::env::temp_dir().join("LibreOffice_installer.msi");
-
-    let resp = match reqwest::blocking::get(url) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("Error descargando LibreOffice: {}", e);
-            return false;
-        }
-    };
-    let total = resp.content_length().unwrap_or(0);
-    let mut downloaded: u64 = 0;
-    let mut file = match std::fs::File::create(&tmp_msi) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("Error creando archivo temporal: {}", e);
-            return false;
-        }
-    };
-    let mut resp = resp;
-    let mut buffer = [0u8; 65536];
-    use std::io::{Read, Write};
-    loop {
-        let n = match resp.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => break,
-        };
-        let _ = file.write_all(&buffer[..n]);
-        downloaded += n as u64;
-        if total > 0 {
-            let progreso = downloaded as f32 / total as f32;
-            let ui_t = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_t.upgrade() {
-                    ui.set_libreoffice_progreso(progreso);
-                }
-            });
-        }
+    let resultado = libreoffice::instalar(|progreso| {
+        let ui_t = ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_t.upgrade() {
+                ui.set_libreoffice_progreso(progreso);
+            }
+        });
+    });
+    if let Err(error) = resultado {
+        eprintln!("No se pudo instalar LibreOffice: {error}");
+        return false;
     }
-
-    let status = std::process::Command::new("msiexec")
-        .args([
-            "/i",
-            tmp_msi.to_str().unwrap_or_default(),
-            "/qn",
-            "/norestart",
-        ])
-        .status();
-
-    let _ = std::fs::remove_file(&tmp_msi);
-
-    match status {
-        Ok(s) if s.success() => encontrar_soffice().is_some(),
-        _ => false,
-    }
+    libreoffice_disponible()
 }
 
 /// LINUX: instala libreoffice-impress con el gestor de paquetes de la distro.
@@ -2964,8 +3135,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         let _ = &*RE_BUSQUEDA;
         let _ = &*RE_FAV;
         let _ = &*DECODIFICADOR_HW;
-
-        std::thread::sleep(std::time::Duration::from_secs(2));
 
         // --- 3. CONSTRUIR LA UI PRINCIPAL DENTRO DEL HILO DE EVENTOS ---
         let _ = slint::invoke_from_event_loop(move || {
@@ -3156,26 +3325,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             //     });
             // }
 
-            // ── Detección de segunda pantalla ────────────────────────────────────────
-            {
-                match DisplayInfo::all() {
-                    Ok(pantallas) => {
-                        let hay_primaria = pantallas.iter().any(|d| d.is_primary);
-                        let segunda = if hay_primaria {
-                            pantallas.iter().find(|d| !d.is_primary)
-                        } else {
-                            pantallas.iter().find(|d| !(d.x == 0 && d.y == 0))
-                        };
-                        if let Some(s) = segunda {
-                            let w = (s.width as f32 * s.scale_factor) as u32;
-                            let h = (s.height as f32 * s.scale_factor) as u32;
-                            *segunda_pantalla.lock().unwrap() = Some((s.x, s.y, w, h));
-                        }
-                    }
-                    Err(e) => println!("No se pudieron detectar pantallas: {}", e),
-                }
-            }
-
             // ── Cargar configuración persistente ────────────────────────────────────
             let user_data_dir_cfg = state.lock().unwrap().user_data_dir.clone();
             let cfg = cargar_config(&user_data_dir_cfg);
@@ -3196,6 +3345,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     roles.insert(*id, *rol);
                 }
             }
+            actualizar_pantalla_proyeccion(&segunda_pantalla, &roles_pantallas);
 
             // Restaurar multimedia proyectable
             {
@@ -3586,6 +3736,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_scroll_to_y(0.0);
                     ui.set_estrofas_actuales(ModelRc::from(Rc::new(VecModel::from(diapos))));
                     ui.set_active_estrofa_index(-1);
+                    ui.set_preview_estrofa_index(-1);
                     ui.set_scroll_to_y(0.0);
                     ui.invoke_focus_panel();
                 });
@@ -3613,7 +3764,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     if !guardado_ok {
                         // No refrescamos con datos posiblemente inconsistentes;
-                        // el usuario puede reintentar guardar sin perder lo escrito.
+                        // el canto conserva su contenido anterior.
+                        mostrar_aviso(
+                            &ui_handle,
+                            "No se pudo guardar el canto. Inténtalo de nuevo",
+                        );
                         return;
                     }
                     c_clone(String::new());
@@ -3648,11 +3803,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                     return;
                                 };
                             let info_screen = *sp_guardar.lock().unwrap();
-                            let (screen_w, screen_h) = if let Some((_, _, w, h)) = info_screen {
-                                (w as f32, h as f32)
-                            } else {
-                                (1920.0, 1080.0)
-                            };
+                            let (screen_w, screen_h) = area_proyeccion(&p, info_screen);
                             let (m_izq, m_der, m_sup, m_inf) = (
                                 ui.get_margen_izquierdo(),
                                 ui.get_margen_derecho(),
@@ -3738,8 +3889,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let p_handle = proyector.as_weak();
                 let sp_clone = Arc::clone(&segunda_pantalla);
                 let pa = Arc::clone(&proyector_abierto); // ← agregar
+                let roles_abrir = Arc::clone(&roles_pantallas);
                 ui.on_abrir_proyector(move || {
                     let p = p_handle.unwrap();
+                    // El proyector pudo conectarse después de iniciar la app.
+                    actualizar_pantalla_proyeccion(&sp_clone, &roles_abrir);
                     let info = *sp_clone.lock().unwrap();
                     let pa = Arc::clone(&pa);
                     slint::spawn_local(async move {
@@ -3782,6 +3936,23 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         pa.store(true, Ordering::Release);
                     })
                     .unwrap();
+                });
+            }
+
+            // ── Ajustar la letra al tamaño real de la ventana de proyección ──────────
+            {
+                let ui_h = ui.as_weak();
+                let p_h = proyector.as_weak();
+                let medidor_h = medidor_win.as_weak();
+                let sp = Arc::clone(&segunda_pantalla);
+                proyector.on_area_cambiada(move || {
+                    let (Some(ui), Some(p), Some(medidor)) =
+                        (ui_h.upgrade(), p_h.upgrade(), medidor_h.upgrade())
+                    else {
+                        return;
+                    };
+                    let info = *sp.lock().unwrap();
+                    ajustar_letra_proyectada(&ui, &p, &medidor, info);
                 });
             }
 
@@ -3835,11 +4006,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
                     let tiene_referencia = !ref_str.is_empty();
                     let info = *sp.lock().unwrap();
-                    let (screen_w, screen_h) = if let Some((_, _, w, h)) = info {
-                        (w as f32, h as f32)
-                    } else {
-                        (1280.0, 720.0)
-                    };
+                    let (screen_w, screen_h) = area_proyeccion(&p, info);
                     let scale = if tiene_referencia {
                         ui_local.get_biblias_font_scale()
                     } else {
@@ -3902,8 +4069,23 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             // ── Búsqueda bíblica (sugerencias) ──────────────────────────────────────
             {
                 let ui_h = ui.as_weak();
+                ui.on_libro_coincide(|nombre, busqueda| libro_coincide(&nombre, &busqueda));
+                let ui_l = ui.as_weak();
+                ui.on_hay_libros(move |busqueda| {
+                    ui_l.upgrade().is_some_and(|ui| {
+                        ui.get_bible_books()
+                            .iter()
+                            .any(|libro| libro_coincide(&libro.nombre, &busqueda))
+                    })
+                });
                 ui.on_bible_search_changed(move |query| {
                     let ui = ui_h.unwrap();
+                    // Al buscar otro libro se vuelve de los capítulos a la lista filtrada.
+                    if libro_de_busqueda(&query)
+                        != normalizar(&ui.get_selected_bible_book().nombre)
+                    {
+                        ui.set_show_bible_chapters(false);
+                    }
                     if let Some((_, sug)) = buscar_libro_inteligente(&query) {
                         if sug.to_lowercase() != query.to_lowercase() {
                             ui.set_bible_search_suggestion(SharedString::from(sug));
@@ -4110,6 +4292,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                         VecModel::from(diapos),
                                     )));
                                     ui.set_active_estrofa_index(-1); // ← AGREGAR: evita el falso "EN VIVO" en la preview
+                                    ui.set_preview_estrofa_index(target_index);
                                     let offset = target_index as f32 * 115.0;
                                     ui.set_scroll_to_y(if offset > 150.0 {
                                         -(offset - 150.0)
@@ -4231,11 +4414,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 let referencia = p.get_referencia().to_string();
                                 let tiene_ref = !referencia.is_empty();
                                 let info = *sp.lock().unwrap();
-                                let (sw, sh) = if let Some((_, _, w, h)) = info {
-                                    (w as f32, h as f32)
-                                } else {
-                                    (1280.0, 720.0)
-                                };
+                                let (sw, sh) = area_proyeccion(&p, info);
                                 let scale = if modo == "biblias" {
                                     ui.get_biblias_font_scale()
                                 } else {
@@ -4308,11 +4487,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         let referencia = p.get_referencia().to_string();
                         let tiene_ref = !referencia.is_empty();
                         let info = *sp.lock().unwrap();
-                        let (sw, sh) = if let Some((_, _, w, h)) = info {
-                            (w as f32, h as f32)
-                        } else {
-                            (1280.0, 720.0)
-                        };
+                        let (sw, sh) = area_proyeccion(&p, info);
                         let modo = ui.get_modal_tab();
                         let scale = if modo == "biblias" {
                             ui.get_biblias_font_scale()
@@ -4384,11 +4559,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                     let referencia = p.get_referencia().to_string();
                                     let tiene_ref = !referencia.is_empty();
                                     let info = *sp.lock().unwrap();
-                                    let (sw, sh) = if let Some((_, _, w, h)) = info {
-                                        (w as f32, h as f32)
-                                    } else {
-                                        (1280.0, 720.0)
-                                    };
+                                    let (sw, sh) = area_proyeccion(&p, info);
                                     let scale = if modo_actual == "biblias" {
                                         ui.get_biblias_font_scale()
                                     } else {
@@ -4857,10 +5028,18 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let ui_h = ui.as_weak();
                     let bsc_ap = build_and_save_config.clone();
+                    let p_ap = proyector.as_weak();
+                    let sp_ap = Arc::clone(&segunda_pantalla);
+                    let roles_ap = Arc::clone(&roles_pantallas);
                     ui.on_aplicar_cambios_pantallas(move || {
                         let ui = ui_h.unwrap();
                         bsc_ap();
                         ui.set_cambios_pendientes(false);
+                        actualizar_pantalla_proyeccion(&sp_ap, &roles_ap);
+                        // Si ya se está proyectando, pasa al monitor elegido.
+                        if p_ap.upgrade().is_some_and(|p| p.window().is_visible()) {
+                            ui.invoke_abrir_proyector();
+                        }
                     });
                 }
 
@@ -4871,7 +5050,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let bsc_pant = build_and_save_config.clone();
                     ui.on_abrir_modal_pantallas(move || {
                         let ui = ui_h.unwrap();
-                        let detectadas = match DisplayInfo::all() {
+                        let detectadas = match pantallas::detectar() {
                             Ok(lista) => lista,
                             Err(e) => {
                                 println!("No se pudieron detectar pantallas: {}", e);
@@ -5007,20 +5186,81 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 // ── Salida por IP (overlay OBS) ───────────────────────────────────────────
+                let carpeta_obs = state.lock().unwrap().user_data_dir.clone();
+                let panel_obs = Arc::new(obs_panel::PanelObs::cargar(&carpeta_obs));
+                {
+                    let ajustes = panel_obs.ajustes();
+                    ui.set_overlay_puerto(ajustes.puerto.into());
+                    ui.set_overlay_solo_texto(ajustes.solo_texto);
+                    ui.set_overlay_auto_inicio(ajustes.iniciar_con_app);
+                    let panel = Arc::clone(&panel_obs);
+                    ui.on_toggle_overlay_auto_inicio(move |valor| {
+                        panel.cambiar(|a| a.iniciar_con_app = valor);
+                    });
+                }
+                {
+                    let ui_h = ui.as_weak();
+                    let panel = Arc::clone(&panel_obs);
+                    ui.on_abrir_panel_obs(move |pagina| {
+                        let puerto = ui_h.unwrap().get_overlay_puerto();
+                        // "editor&ver=banner" abre el editor en esa sección.
+                        let (pagina, extra) = match pagina.split_once('&') {
+                            Some((pagina, extra)) => (pagina, format!("&{extra}")),
+                            None => (pagina.as_str(), String::new()),
+                        };
+                        let url = format!(
+                            "http://127.0.0.1:{puerto}/{pagina}#clave={}{extra}",
+                            panel.clave()
+                        );
+                        let ui_h = ui_h.clone();
+                        thread::spawn(move || {
+                            if !abrir_como_ventana(&url) && webbrowser::open(&url).is_err() {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    mostrar_aviso(&ui_h, "No se pudo abrir el navegador");
+                                });
+                            }
+                        });
+                    });
+                }
+
+                {
+                    let state = Arc::clone(&state);
+                    panel_obs.usar_biblioteca(move || {
+                        let st = state.lock().unwrap();
+                        [
+                            &st.biblias_image_paths,
+                            &st.cantos_image_paths,
+                            &st.biblias_video_paths,
+                            &st.cantos_video_paths,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .cloned()
+                        .collect()
+                    });
+                }
+
+                {
+                    let ui_h = ui.as_weak();
+                    let panel = Arc::clone(&panel_obs);
+                    ui.on_mostrar_qr_obs(move || {
+                        let ui = ui_h.unwrap();
+                        ui.set_overlay_qr(imagen_qr(&obs_server::enlace_panel(&panel)));
+                    });
+                }
+
                 {
                     let ui_h = ui.as_weak();
                     ui.on_abrir_modal_overlay(move || {
                         let ui = ui_h.unwrap();
-                        let ip_local = local_ip_address::local_ip()
-                            .map(|ip| ip.to_string())
-                            .unwrap_or_else(|_| "127.0.0.1".to_string());
-                        ui.set_overlay_ip_local(SharedString::from(ip_local));
+                        ui.set_overlay_ip_local(obs_server::ip_local().into());
                     });
                 }
 
                 {
                     let ui_h = ui.as_weak();
                     let estado_ov = Arc::clone(&overlay_estado);
+                    let panel = Arc::clone(&panel_obs);
                     let mut server: Option<obs_server::ServerHandle> = None;
                     ui.on_toggle_servidor_overlay(move || {
                         let ui = ui_h.unwrap();
@@ -5037,8 +5277,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 return;
                             }
                         };
-                        match obs_server::ServerHandle::start(port, Arc::clone(&estado_ov)) {
+                        match obs_server::ServerHandle::start(
+                            port,
+                            Arc::clone(&estado_ov),
+                            Arc::clone(&panel),
+                        ) {
                             Ok(running) => {
+                                panel.cambiar(|a| a.puerto = port);
                                 server = Some(running);
                                 ui.set_overlay_servidor_activo(true);
                             }
@@ -5059,13 +5304,17 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let ui_h = ui.as_weak();
                     let mut clipboard: Option<arboard::Clipboard> = None;
-                    ui.on_copiar_url_overlay(move || {
+                    let panel = Arc::clone(&panel_obs);
+                    ui.on_copiar_url_overlay(move |ruta| {
                         let ui = ui_h.unwrap();
-                        let url = format!(
-                            "http://{}:{}",
+                        let mut url = format!(
+                            "http://{}:{}{ruta}",
                             ui.get_overlay_ip_local(),
                             ui.get_overlay_puerto()
                         );
+                        if ruta == "/panel" {
+                            url += &format!("#clave={}", panel.clave());
+                        }
                         let result = (|| {
                             if clipboard.is_none() {
                                 clipboard = Some(arboard::Clipboard::new()?);
@@ -5088,8 +5337,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let state_ov = Arc::clone(&state);
                     let overlay_ov = Arc::clone(&overlay_estado);
                     let modo_ov = Arc::clone(&modo_en_vivo);
+                    let panel = Arc::clone(&panel_obs);
                     ui.on_toggle_overlay_solo_texto(move |valor| {
                         let ui = ui_h.unwrap();
+                        panel.cambiar(|a| a.solo_texto = valor);
                         ui.set_overlay_solo_texto(valor);
                         let modo_actual = modo_ov.lock().unwrap().clone();
                         if !modo_actual.is_empty() {
@@ -5247,6 +5498,62 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
         });
+                }
+
+                {
+                    let ui_h = ui.as_weak();
+                    let state_c = Arc::clone(&state);
+                    ui.on_importar_easyworship(move || {
+                        let Some(origen) = rfd::FileDialog::new()
+                            .set_title("Elige Songs.DB de tu copia de EasyWorship")
+                            .add_filter("Cantos de EasyWorship (Songs.DB)", &["db", "DB"])
+                            .pick_file()
+                        else {
+                            return;
+                        };
+                        if let Some(ui) = ui_h.upgrade() {
+                            ui.set_is_importing_db(true);
+                            ui.set_db_import_status("Leyendo los cantos de EasyWorship...".into());
+                            ui.set_db_modal_mensaje("".into());
+                        }
+                        let ui_t = ui_h.clone();
+                        let state_t = Arc::clone(&state_c);
+                        thread::spawn(move || {
+                            let resultado = easyworship::leer_cantos(&origen).and_then(|cantos| {
+                                let st = state_t.lock().unwrap();
+                                let resumen = st
+                                    .importar_easyworship(&cantos)
+                                    .map_err(|e| format!("No se importó ningún canto: {e}"))?;
+                                let favs = st.get_favoritos_ids_cantos();
+                                let lista: Vec<Canto> = st
+                                    .get_all_cantos()
+                                    .into_iter()
+                                    .map(|c| Canto {
+                                        id: c.id,
+                                        favorito: favs.contains(&c.id),
+                                        titulo: c.titulo.into(),
+                                        letra: "".into(),
+                                    })
+                                    .collect();
+                                Ok((resumen, lista))
+                            });
+                            let _ = ui_t.upgrade_in_event_loop(move |ui| {
+                                ui.set_is_importing_db(false);
+                                ui.set_db_modal_es_error(resultado.is_err());
+                                ui.set_db_modal_mensaje(match resultado {
+                                    Ok((resumen, lista)) => {
+                                        if resumen.nuevos > 0 {
+                                            ui.set_cantos(ModelRc::from(Rc::new(VecModel::from(
+                                                lista,
+                                            ))));
+                                        }
+                                        resumen.mensaje().into()
+                                    }
+                                    Err(error) => error.into(),
+                                });
+                            });
+                        });
+                    });
                 }
 
                 {
@@ -5684,76 +5991,56 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
 
-                // ── FASE 1: Renderizado (SECUENCIAL — obligatorio, pdfium no
-                //    es seguro para llamadas concurrentes sobre un documento).
-                //    Aquí solo generamos los bitmaps en memoria; el guardado
-                //    a disco (la parte codificable en paralelo) se hace después.
-                let mut bitmaps_en_memoria: Vec<(usize, image::DynamicImage)> = Vec::with_capacity(total_pages as usize);
+                // Pdfium renderiza en secuencia (no admite llamadas concurrentes sobre un
+                // documento) y cada lote se codifica en paralelo. Procesar por lotes evita
+                // tener todas las páginas sin comprimir en memoria a la vez.
+                const PAGINAS_POR_LOTE: usize = 4;
+                let mut saved_pages_paths: Vec<String> = Vec::with_capacity(total_pages as usize);
+                let mut thumb_path_str = String::new();
+                let mut lote: Vec<(usize, image::DynamicImage)> =
+                    Vec::with_capacity(PAGINAS_POR_LOTE);
+                let ultima = (total_pages as usize).saturating_sub(1);
 
                 for (i, page) in document.pages().iter().enumerate() {
                     let config = PdfRenderConfig::new().set_target_width(resolucion_pdf());
                     match page.render_with_config(&config) {
-                        Ok(bitmap) => {
-                            bitmaps_en_memoria.push((i, bitmap.as_image()));
-                        }
-                        Err(e) => {
-                            eprintln!("ERROR renderizando página {}: {}", i, e);
-                        }
+                        Ok(bitmap) => lote.push((i, bitmap.as_image())),
+                        Err(e) => eprintln!("ERROR renderizando página {}: {}", i, e),
+                    }
+                    if lote.len() < PAGINAS_POR_LOTE && i != ultima {
+                        continue;
                     }
 
-                    // Progreso de la fase de renderizado (0% a 50% de la barra total)
-                    let progress = (i as f32 + 1.0) / total_pages as f32 * 0.5;
-                    let ui_prog  = ui_t.clone();
+                    if let Some((_, primera)) = lote.iter().find(|(i, _)| *i == 0) {
+                        let t_path = out_dir.join("thumb.jpg");
+                        if primera.thumbnail(200, 200).save(&t_path).is_ok() {
+                            thumb_path_str = t_path.to_string_lossy().to_string();
+                        }
+                    }
+                    // `collect` conserva el orden de las páginas aunque terminen desordenadas.
+                    let guardadas: Vec<Option<String>> = lote
+                        .par_iter()
+                        .map(|(i, img)| {
+                            let page_path = out_dir.join(format!("page_{}.jpg", i));
+                            match img.save(&page_path) {
+                                Ok(()) => Some(page_path.to_string_lossy().to_string()),
+                                Err(e) => {
+                                    eprintln!("ERROR guardando página {}: {}", i, e);
+                                    None
+                                }
+                            }
+                        })
+                        .collect();
+                    saved_pages_paths.extend(guardadas.into_iter().flatten());
+                    lote.clear();
+
+                    let progress = (i as f32 + 1.0) / total_pages as f32;
+                    let ui_prog = ui_t.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_prog.upgrade() {
                             ui.set_pdf_import_progress(progress);
                         }
                     });
-                }
-
-                // ── FASE 2: Codificación JPEG + guardado a disco (PARALELO).
-                //    Esto SÍ es seguro de repartir entre núcleos: cada página
-                //    es independiente y solo usa el crate `image` (puro Rust).
-                let contador_progreso = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                let total_bitmaps = bitmaps_en_memoria.len();
-                let ui_prog_par = ui_t.clone();
-
-                let mut saved_pages_paths: Vec<(usize, String)> = bitmaps_en_memoria
-                    .par_iter()
-                    .filter_map(|(i, img)| {
-                        let page_path = out_dir.join(format!("page_{}.jpg", i));
-                        if let Err(e) = img.save(&page_path) {
-                            eprintln!("ERROR guardando página {}: {}", i, e);
-                            return None;
-                        }
-
-                        let hechas = contador_progreso.fetch_add(1, Ordering::Relaxed) + 1;
-                        let progress = 0.5 + (hechas as f32 / total_bitmaps as f32 * 0.5);
-                        let ui_prog2 = ui_prog_par.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_prog2.upgrade() {
-                                ui.set_pdf_import_progress(progress);
-                            }
-                        });
-
-                        Some((*i, page_path.to_string_lossy().to_string()))
-                    })
-                    .collect();
-
-                // Reordenar: rayon procesa en paralelo, así que el orden de
-                // finalización no coincide con el orden real de las páginas.
-                saved_pages_paths.sort_by_key(|(i, _)| *i);
-                let saved_pages_paths: Vec<String> = saved_pages_paths.into_iter().map(|(_, p)| p).collect();
-
-                // Miniatura: reutiliza el bitmap de la página 0 ya en memoria,
-                // solo la reescala — evita volver a renderizar con pdfium.
-                let mut thumb_path_str = String::new();
-                if let Some((_, primera_img)) = bitmaps_en_memoria.iter().find(|(i, _)| *i == 0) {
-                    let t_path = out_dir.join("thumb.jpg");
-                    let mini = primera_img.thumbnail(200, 200);
-                    if mini.save(&t_path).is_ok() {
-                        thumb_path_str = t_path.to_string_lossy().to_string();
-                    }
                 }
 
                 state_t.write().unwrap().push(PdfData {
@@ -5807,12 +6094,17 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         };
 
+                        // El panel solo necesita miniaturas; la página completa se abre
+                        // al proyectarla. Una página ilegible ocupa su lugar en negro para
+                        // no desplazar los índices.
                         let decoded: Vec<(u32, u32, Vec<u8>)> = paths
-                            .iter()
-                            .filter_map(|p| {
-                                let img = image::open(p).ok()?.to_rgba8();
-                                let (w, h) = (img.width(), img.height());
-                                Some((w, h, img.into_raw()))
+                            .par_iter()
+                            .map(|p| match image::open(p) {
+                                Ok(img) => {
+                                    let img = img.thumbnail(640, 360).into_rgba8();
+                                    (img.width(), img.height(), img.into_raw())
+                                }
+                                Err(_) => (1, 1, vec![0, 0, 0, 255]),
                             })
                             .collect();
 
@@ -5853,7 +6145,16 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_is_video_projecting(false);
                     ui.set_active_pdf_page(page_idx);
                     let current_pages = ui.get_pdf_pages();
-                    if let Some(img) = current_pages.row_data(page_idx as usize) {
+                    if let Some(miniatura) = current_pages.row_data(page_idx as usize) {
+                        let ruta_pagina = pdf_state_proj
+                            .read()
+                            .unwrap()
+                            .get(ui.get_selected_pdf_idx() as usize)
+                            .and_then(|pdf| pdf.pages.get(page_idx as usize).cloned());
+                        let img = ruta_pagina
+                            .as_deref()
+                            .and_then(cargar_imagen_completa)
+                            .unwrap_or(miniatura);
                         detener_todo_video(&p, &vp_pdf, &vp_lib_pdf); // ← REEMPLAZA a "vp_pdf.lock().unwrap().detener();" + las 2 líneas de biblioteca_video_frame
                         p.set_es_video(false);
                         limpiar_texto_proyeccion(&p);
@@ -5873,13 +6174,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             e.fondo_imagen_bytes = Default::default();
                             e.fondo_version += 1;
                         } else {
-                            let idx_pdf = ui.get_selected_pdf_idx();
-                            let ruta_pagina = {
-                                let lista = pdf_state_proj.read().unwrap();
-                                lista
-                                    .get(idx_pdf as usize)
-                                    .and_then(|pdf| pdf.pages.get(page_idx as usize).cloned())
-                            };
                             if let Some(ruta_pagina) = ruta_pagina {
                                 let mut e = overlay_pdf.lock().unwrap();
                                 e.video_activo = false;
@@ -5888,12 +6182,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 e.fondo_tipo = "imagen".to_string();
                                 e.fondo_opacity = 0.0;
                                 e.fondo_ajuste = "contain".to_string();
-                                if let Ok(bytes) = std::fs::read(&ruta_pagina) {
-                                    e.fondo_imagen_content_type =
-                                        content_type_desde_extension(&ruta_pagina).to_string();
-                                    e.fondo_imagen_bytes = bytes.into();
-                                }
-                                e.fondo_version += 1;
+                                e.usar_imagen(
+                                    &ruta_pagina,
+                                    content_type_desde_extension(&ruta_pagina),
+                                );
                             }
                         }
                     }
@@ -6063,12 +6355,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             "estirar" => "fill".to_string(),
                             _ => "contain".to_string(),
                         };
-                        if let Ok(bytes) = std::fs::read(&ruta) {
-                            e.fondo_imagen_content_type =
-                                content_type_desde_extension(&ruta).to_string();
-                            e.fondo_imagen_bytes = bytes.into();
-                        }
-                        e.fondo_version += 1;
+                        e.usar_imagen(&ruta, content_type_desde_extension(&ruta));
                     }
                 });
             }
@@ -6658,6 +6945,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                         VecModel::from(diapos),
                                     )));
                                     ui.set_active_estrofa_index(-1);
+                                    ui.set_preview_estrofa_index(-1);
                                     ui.set_scroll_to_y(0.0);
                                     ui.invoke_focus_panel();
                                 }
@@ -6751,7 +7039,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                         ui.set_estrofas_actuales(ModelRc::from(Rc::new(
                                             VecModel::from(diapos.clone()),
                                         )));
-                                        ui.set_active_estrofa_index(target_idx);
+                                        // En rojo solo lo que se proyecta; la vista previa va en azul.
+                                        if solo_previsualizar {
+                                            ui.set_active_estrofa_index(-1);
+                                            ui.set_preview_estrofa_index(target_idx);
+                                        } else {
+                                            ui.set_active_estrofa_index(target_idx);
+                                        }
                                         let offset = target_idx as f32 * 115.0;
                                         ui.set_scroll_to_y(if offset > 150.0 {
                                             -(offset - 150.0)
@@ -6814,6 +7108,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
                 std::mem::forget(timer_auto);
+            }
+            if ui.get_overlay_auto_inicio() {
+                ui.invoke_abrir_modal_overlay();
+                ui.invoke_toggle_servidor_overlay();
+                if !ui.get_overlay_servidor_activo() {
+                    mostrar_aviso(&ui.as_weak(), "OBS: no se pudo iniciar el servidor");
+                }
             }
             // Primero mostramos la ventana principal ya creada
             ui.window().show().unwrap();
@@ -7105,5 +7406,182 @@ mod busqueda_biblica_tests {
         );
         assert_eq!(partes("juan 3"), Some(("juan".into(), "3".into(), None)));
         assert_eq!(partes("juan 316"), Some(("juan".into(), "316".into(), None)));
+    }
+}
+
+#[cfg(test)]
+mod busqueda_biblia_tests {
+    use super::*;
+
+    fn filtrar(busqueda: &str) -> Vec<&'static str> {
+        NOMBRES_LIBROS
+            .iter()
+            .copied()
+            .filter(|nombre| libro_coincide(nombre, busqueda))
+            .collect()
+    }
+
+    #[test]
+    fn filters_books_by_first_letters() {
+        assert_eq!(
+            filtrar("j"),
+            [
+                "Josué", "Jueces", "Job", "Jeremías", "Joel", "Jonás", "Juan", "1 Juan", "2 Juan",
+                "3 Juan", "Judas"
+            ]
+        );
+        assert_eq!(filtrar("JOSUE"), ["Josué"]);
+        assert_eq!(filtrar("1 ju"), ["1 Juan"]);
+        assert!(filtrar("1").iter().all(|nombre| nombre.starts_with('1')));
+        assert_eq!(filtrar("  ").len(), 66);
+        assert!(filtrar("xyz").is_empty());
+    }
+
+    #[test]
+    fn chapter_and_verse_do_not_change_the_filter() {
+        for busqueda in ["genesis ", "Génesis 3", "génesis 3:", "Génesis 3:16", "gen 3 16"] {
+            assert_eq!(filtrar(busqueda), ["Génesis"], "{busqueda}");
+        }
+    }
+
+    #[test]
+    fn completed_book_name_finds_the_same_book() {
+        for (i, nombre) in NOMBRES_LIBROS.iter().enumerate() {
+            let consulta = format!("{nombre} 1");
+            let partes = RE_BUSQUEDA.captures(&consulta).unwrap();
+            assert_eq!(
+                buscar_libro_inteligente(&partes[1]),
+                Some((i as i32 + 1, nombre.to_string()))
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod cantos_tests {
+    use super::*;
+
+    fn estado() -> AppState {
+        let cantos_db = Connection::open_in_memory().unwrap();
+        cantos_db
+            .execute_batch(
+                "CREATE TABLE cantos(id INTEGER PRIMARY KEY, titulo TEXT, tono TEXT, categoria TEXT);
+                 CREATE TABLE diapositivas(id INTEGER PRIMARY KEY, canto_id INTEGER, orden INTEGER,
+                    texto TEXT CHECK(texto <> 'falla'));",
+            )
+            .unwrap();
+        let biblias_db = Connection::open_in_memory().unwrap();
+        biblias_db
+            .execute_batch(
+                "CREATE TABLE versiones(id INTEGER PRIMARY KEY, nombre TEXT);
+                 INSERT INTO versiones(nombre) VALUES('Católica'),('ReinaValera1960'),('TLA');",
+            )
+            .unwrap();
+        AppState {
+            cantos_db,
+            biblias_db,
+            versiones: Vec::new(),
+            current_version_id: 1,
+            chapter_cache: LruCache::new(std::num::NonZeroUsize::new(2).unwrap()),
+            biblias_image_paths: Vec::new(),
+            cantos_image_paths: Vec::new(),
+            biblias_video_paths: Vec::new(),
+            cantos_video_paths: Vec::new(),
+            user_data_dir: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn search_ignores_accents_and_case() {
+        let estado = estado();
+        for titulo in ["JESÚS es el Señor", "Jesus vive", "Corazo\u{301}n"] {
+            assert!(estado.add_canto(titulo, "letra"));
+        }
+        assert_eq!(estado.get_cantos_filtrados("jesus").len(), 2);
+        assert_eq!(estado.get_cantos_filtrados("Jesús").len(), 2);
+        assert_eq!(estado.get_cantos_filtrados("senor").len(), 1);
+        assert_eq!(estado.get_cantos_filtrados("corazón").len(), 1);
+    }
+
+    #[test]
+    fn easyworship_import_adds_without_replacing() {
+        let canto = |titulo: &str, letra: &str| easyworship::CantoEw {
+            titulo: titulo.into(),
+            letra: letra.into(),
+        };
+        let estado = estado();
+        assert!(estado.add_canto("Santo", "Santo es Él"));
+        assert!(estado.add_canto("Alabaré", "Otra letra"));
+        let copia = [
+            canto("SANTO", "santo es el,"),
+            canto("Alabare", "uno\n\ndos"),
+            canto("Nuevo", "tres"),
+            canto("Vacío", ""),
+        ];
+        let resumen = estado.importar_easyworship(&copia).unwrap();
+        let esperado = ResumenImportacion {
+            nuevos: 2,
+            renombrados: 1,
+            repetidos: 1,
+            sin_letra: 1,
+        };
+        assert_eq!(resumen, esperado);
+        assert_eq!(estado.get_canto_titulo(3), "Alabare (EasyWorship)");
+        assert_eq!(estado.get_canto_diapositivas(3).len(), 2);
+        assert_eq!(estado.get_canto_diapositivas(2)[0].texto, "Otra letra");
+        // Repetir la importación no duplica nada.
+        assert_eq!(estado.importar_easyworship(&copia).unwrap().nuevos, 0);
+        // Si algo falla, no queda una importación a medias.
+        let mala = [canto("Bueno", "ok"), canto("Malo", "falla")];
+        assert!(estado.importar_easyworship(&mala).is_err());
+        assert_eq!(estado.get_all_cantos().len(), 4);
+    }
+
+    /// Con EASYWORSHIP_DB y CANTOS_DB (¡una copia!): importa la base real dos veces.
+    #[test]
+    #[ignore = "necesita copias reales de EasyWorship y cantos.db"]
+    fn imports_real_backup_into_copy() {
+        let ruta = PathBuf::from(std::env::var("EASYWORSHIP_DB").unwrap());
+        let cantos = easyworship::leer_cantos(&ruta).unwrap();
+        let mut estado = estado();
+        estado.cantos_db = Connection::open(std::env::var("CANTOS_DB").unwrap()).unwrap();
+        let antes = estado.get_all_cantos().len();
+        let inicio = std::time::Instant::now();
+        let resumen = estado.importar_easyworship(&cantos).unwrap();
+        println!("{} en {:?}", resumen.mensaje(), inicio.elapsed());
+        assert_eq!(estado.get_all_cantos().len(), antes + resumen.nuevos);
+        assert_eq!(estado.importar_easyworship(&cantos).unwrap().nuevos, 0);
+    }
+
+    #[test]
+    fn failed_save_keeps_previous_lyrics() {
+        let estado = estado();
+        assert!(estado.add_canto("Original", "uno\n\n\n\ndos"));
+        let textos = || -> Vec<(i32, String)> {
+            let diapositivas = estado.get_canto_diapositivas(1);
+            diapositivas
+                .into_iter()
+                .map(|d| (d.orden, d.texto))
+                .collect()
+        };
+        let original = vec![(1, "uno".to_string()), (2, "dos".to_string())];
+        assert_eq!(textos(), original);
+        assert!(!estado.update_canto(1, "Nuevo", "tres\n\nfalla"));
+        assert_eq!(estado.get_canto_titulo(1), "Original");
+        assert_eq!(textos(), original);
+        assert!(!estado.add_canto("Incompleto", "falla"));
+        assert_eq!(estado.get_all_cantos().len(), 1);
+        assert!(estado.update_canto(1, "Nuevo", "tres"));
+        assert_eq!(textos(), vec![(1, "tres".to_string())]);
+    }
+
+    #[test]
+    fn imported_bible_with_accented_name_is_loaded() {
+        let mut estado = estado();
+        estado.procesar_versiones();
+        assert_eq!(estado.versiones[0].sigla, "RVR");
+        let catolica = estado.versiones.iter().find(|v| v.id == 1).unwrap();
+        assert_eq!(catolica.sigla, "CATÓ");
+        assert_eq!(catolica.nombre_completo, "Católica");
     }
 }

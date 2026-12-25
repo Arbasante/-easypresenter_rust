@@ -41,6 +41,12 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"
 
 
+[InstallDelete]
+; Hasta la 0.5.0 se instalaban unos 3 GB de librerías de desarrollo que no se usan.
+Type: files; Name: "{app}\lib\gstreamer-1.0\*.lib"
+Type: files; Name: "{app}\lib\gstreamer-1.0\*.a"
+
+
 [Files]
 
 ; ============================================================
@@ -70,7 +76,7 @@ Source: "{#BuildDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 ;     gstreamer-1.0\
 ;
 ; ============================================================
-Source: "{#BuildDir}\lib\gstreamer-1.0\*"; DestDir: "{app}\lib\gstreamer-1.0"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BuildDir}\lib\gstreamer-1.0\*.dll"; DestDir: "{app}\lib\gstreamer-1.0"; Flags: ignoreversion
 Source: "{#BuildDir}\libexec\gstreamer-1.0\gst-plugin-scanner.exe"; DestDir: "{app}\libexec\gstreamer-1.0"; Flags: ignoreversion
 
 ; ============================================================

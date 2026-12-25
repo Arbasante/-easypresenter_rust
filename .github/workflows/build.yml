@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+  # Builds main without publishing. GitHub deletes caches unused for 7 days, so
+  # this keeps them ready for the next version.
+  schedule:
+    - cron: '0 7 */5 * *'
 
 permissions:
   contents: read
@@ -73,6 +77,13 @@ jobs:
       # --------------------------------------------------------
       - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
+
+      # Tags can only read caches saved on main, so main is the only one that saves.
+      - name: Caché de Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
 
       # --------------------------------------------------------
@@ -273,6 +284,13 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      # Tags can only read caches saved on main, so main is the only one that saves.
+      - name: Caché de Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
 
       # --------------------------------------------------------
       # PKG-CONFIG
@@ -318,7 +336,7 @@ jobs:
       # 1. Configurar la caché de GitHub
       - name: Caché del instalador de GStreamer
         id: cache-gstreamer
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: C:\gstreamer_cache
           key: gstreamer-1.28.5-msvc-x86_64
@@ -412,6 +430,14 @@ jobs:
           "$gstBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
           Write-Host "GStreamer instalado y variables de entorno configuradas."
+
+      # 4. Guardar la descarga, ya comprobada, donde todas las versiones pueden leerla
+      - name: Guardar caché de GStreamer
+        if: steps.cache-gstreamer.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\gstreamer_cache
+          key: gstreamer-1.28.5-msvc-x86_64
 
       # ========================================================
       # VERIFICAR GSTREAMER
@@ -695,10 +721,11 @@ jobs:
           Write-Host $pluginsDst
 
 
+          # Only the DLLs are loaded at run time. The devel package also has about
+          # 3 GB of static libraries here, which must not reach the installer.
           Copy-Item `
-            "$pluginsSrc\*" `
+            "$pluginsSrc\*.dll" `
             -Destination $pluginsDst `
-            -Recurse `
             -Force
 
 

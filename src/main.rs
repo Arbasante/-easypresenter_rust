@@ -2,6 +2,7 @@
 mod bible_seed;
 mod data_paths;
 mod easyworship;
+mod imagen_web;
 mod libreoffice;
 mod media_path;
 mod memory_policy;
@@ -12,9 +13,12 @@ mod pantallas;
 mod remote_control;
 use obs_server::EstadoOverlay;
 mod preview_resolution;
+mod previa;
 mod projector_window;
 mod qr;
 mod text_clipboard;
+mod video_navegador;
+mod video_web;
 mod windows_runtime;
 use directories::ProjectDirs;
 use lru::LruCache;
@@ -112,6 +116,15 @@ struct ConfigApp {
 
     #[serde(default)]
     gemini_api_key: String,
+
+    // Pantalla pequeña de previsualización
+    #[serde(default)]
+    previa_oculta: bool,
+    #[serde(default)]
+    previa_flotante: bool,
+    /// Alto anclada, x, y y ancho flotante; `None` son los valores iniciales.
+    #[serde(default)]
+    previa_medidas: Option<[f32; 4]>,
 }
 
 fn default_true() -> bool {
@@ -170,8 +183,58 @@ fn detener_todo_video(
 ) {
     vp_fondo.lock().unwrap().detener();
     vp_biblioteca.lock().unwrap().detener();
+    detener_video_web(p);
     p.set_mostrar_video_biblioteca(false);
     p.set_biblioteca_video_frame(slint::Image::default());
+}
+
+/// Cierra el video por enlace y devuelve el proyector a su lugar, encima de todo.
+fn detener_video_web(p: &ProjectorWindow) {
+    video_web::detener();
+    p.set_encima(true);
+}
+
+thread_local! {
+    static RECIBIR_IMAGEN: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static RECIBIR_VIDEO: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Ejecuta en el hilo de la ventana lo que quedó listo en otro hilo.
+fn ejecutar_pendiente(cual: &'static std::thread::LocalKey<RefCell<Option<Rc<dyn Fn()>>>>) {
+    if let Some(accion) = cual.with_borrow(Clone::clone) {
+        accion();
+    }
+}
+
+/// Se proyecta otra cosa: la estrofa o versículo donde iba pasa de rojo a azul.
+fn dejar_estrofa(ui: &AppWindow) {
+    let ultima = ui.get_active_estrofa_index();
+    if ultima >= 0 {
+        ui.set_active_estrofa_index(-1);
+        ui.set_preview_estrofa_index(ultima);
+    }
+}
+
+/// Se proyecta otra cosa: la última página del PDF pasa de rojo a azul.
+fn dejar_pdf(ui: &AppWindow) {
+    ui.set_pdf_en_vivo(-1);
+    ui.set_active_pdf_page(-1);
+}
+
+/// Atajos de la lista de favoritos a la última página proyectada de cada PDF.
+fn actualizar_atajos_pdf(ui: &AppWindow, pdfs: &[PdfData]) {
+    let atajos: Vec<AtajoPdf> = pdfs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, pdf)| {
+            Some(AtajoPdf {
+                pdf: i as i32,
+                nombre: SharedString::from(&pdf.name),
+                pagina: pdf.ultima? as i32,
+            })
+        })
+        .collect();
+    ui.set_atajos_pdf(ModelRc::from(Rc::new(VecModel::from(atajos))));
 }
 
 /// Verifica específicamente que la base de cantos tenga datos coherentes:
@@ -1094,6 +1157,10 @@ fn obtener_o_crear_miniatura_video(
     let thumb_path = ruta_thumb_video(ruta_video, user_data_dir);
     if thumb_path.exists() {
         return image::open(&thumb_path).ok();
+    }
+    // La de los videos por enlace se guarda al agregarlos.
+    if video_web::es_enlace(ruta_video) {
+        return None;
     }
     let img = generar_miniatura_video(ruta_video, tam)?;
     let _ = img.save(&thumb_path);
@@ -2389,6 +2456,9 @@ impl NativeVideoPlayer {
                         return Ok(gst::FlowSuccess::Ok);
                     };
 
+                    if !es_biblioteca {
+                        previa::copiar_fotograma(&pixel_buffer);
+                    }
                     let proj_clone = proj_weak.clone();
                     let es_bib = es_biblioteca;
                     queue_video_frame(&frame_queue, pixel_buffer, move |pixel_buffer| {
@@ -2937,6 +3007,8 @@ struct PdfData {
     name: String,
     thumb_path: String,
     pages: Vec<String>,
+    /// Última página proyectada.
+    ultima: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3433,6 +3505,15 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_gemini_api_key(SharedString::from(&cfg.gemini_api_key));
             ui.set_temp_gemini_api_key(SharedString::from(&cfg.gemini_api_key));
 
+            ui.set_previa_oculta(cfg.previa_oculta);
+            ui.set_previa_flotante(cfg.previa_flotante);
+            if let Some([alto, x, y, ancho]) = cfg.previa_medidas {
+                ui.set_previa_alto(alto);
+                ui.set_previa_x(x);
+                ui.set_previa_y(y);
+                ui.set_previa_ancho(ancho);
+            }
+
             ui.set_acerca_version(SharedString::from(env!("CARGO_PKG_VERSION")));
             let accel_texto = match DECODIFICADOR_HW.as_deref() {
                 Some(nombre) => format!("Aceleración por hardware activa ({})", nombre),
@@ -3561,13 +3642,55 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             .collect(),
                         auto_proyectar_inicio: ui.get_auto_proyectar_inicio(),
                         gemini_api_key: ui.get_gemini_api_key().to_string(),
+                        previa_oculta: ui.get_previa_oculta(),
+                        previa_flotante: ui.get_previa_flotante(),
+                        previa_medidas: Some([
+                            ui.get_previa_alto(),
+                            ui.get_previa_x(),
+                            ui.get_previa_y(),
+                            ui.get_previa_ancho(),
+                        ]),
                     };
                     guardar_config(&udd, &cfg);
                 }
             };
 
+            // ── Pantalla pequeña de previsualización ─────────────────────────────────
+            let previa = previa::Previa::new(
+                &ui,
+                &proyector,
+                &medidor_win,
+                &segunda_pantalla,
+                &video_player,
+                &modo_en_vivo,
+            );
+            previa.refrescar();
+            {
+                let state_prev = Arc::clone(&state);
+                let previa = Rc::clone(&previa);
+                ui.on_previsualizar_estrofa(move |texto, referencia| {
+                    let mut referencia = referencia.to_string();
+                    if !referencia.is_empty() {
+                        let sigla = state_prev.lock().unwrap().get_sigla_actual();
+                        if !sigla.is_empty() {
+                            referencia = format!("{referencia}  |  {sigla}");
+                        }
+                    }
+                    previa.mostrar_texto(&texto, &referencia, false);
+                });
+            }
+            {
+                let previa = Rc::clone(&previa);
+                let guardar = build_and_save_config.clone();
+                ui.on_previa_cambiada(move || {
+                    guardar();
+                    previa.refrescar();
+                });
+            }
+
             // Ahora sí se puede usar build_and_save_config en márgenes
             {
+                let previa = Rc::clone(&previa);
                 let p_weak2 = proyector.as_weak();
                 let bsc_margenes = build_and_save_config.clone();
                 ui.on_actualizar_margenes(move |izq, der, sup, inf| {
@@ -3577,6 +3700,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         p.set_margen_superior(sup);
                         p.set_margen_inferior(inf);
                     }
+                    previa.refrescar_luego();
                     bsc_margenes();
                 });
             }
@@ -3753,7 +3877,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let medidor_gc = medidor_win.as_weak();
                 let modo_vivo_gc = Arc::clone(&modo_en_vivo);
                 let bloqueo_gc = Arc::clone(&bloqueo_estilos);
+                let previa = Rc::clone(&previa);
                 ui.on_guardar_canto(move |id, titulo, letra| {
+                    previa.refrescar_luego();
                     let guardado_ok = {
                         let estado = state_clone.lock().unwrap();
                         if id == -1 {
@@ -3796,10 +3922,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             let idx =
                                 if active_idx >= 0 && (active_idx as usize) < diapos_slint.len() {
                                     active_idx as usize
-                                } else if !diapos_slint.is_empty() {
-                                    ui.set_active_estrofa_index(0);
-                                    0
                                 } else {
+                                    // Sin una estrofa en vivo no hay nada que cambiar en pantalla.
                                     return;
                                 };
                             let info_screen = *sp_guardar.lock().unwrap();
@@ -3945,12 +4069,15 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let p_h = proyector.as_weak();
                 let medidor_h = medidor_win.as_weak();
                 let sp = Arc::clone(&segunda_pantalla);
+                let previa = Rc::clone(&previa);
                 proyector.on_area_cambiada(move || {
+                    previa.refrescar_luego();
                     let (Some(ui), Some(p), Some(medidor)) =
                         (ui_h.upgrade(), p_h.upgrade(), medidor_h.upgrade())
                     else {
                         return;
                     };
+                    video_web::ajustar(p.window());
                     let info = *sp.lock().unwrap();
                     ajustar_letra_proyectada(&ui, &p, &medidor, info);
                 });
@@ -3970,6 +4097,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let overlay_e = Arc::clone(&overlay_estado);
                 let medidor_pe = medidor_win.as_weak();
 
+                let previa = Rc::clone(&previa);
                 ui.on_proyectar_estrofa(move |texto, referencia| {
                     let p = p_handle.unwrap();
                     let ui_local = ui_h.unwrap();
@@ -3979,6 +4107,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     // El video de FONDO (vp) NO se toca aquí: así sigue reproduciéndose
                     // en bucle sin pausarse al cambiar de estrofa/versículo.
                     vp_lib_estrofa.lock().unwrap().detener();
+                    detener_video_web(&p);
+                    dejar_pdf(&ui_local);
                     p.set_mostrar_video_biblioteca(false);
                     p.set_biblioteca_video_frame(slint::Image::default());
                     bloqueo.store(false, Ordering::Release);
@@ -4053,8 +4183,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         "cantos"
                     };
                     let mut l_modo = last_modo.lock().unwrap();
-                    let forzar_video = *l_modo != modo_actual;
+                    // Una imagen, un video o un PDF detienen el fondo: hay que volver a iniciarlo.
+                    let forzar_video =
+                        *l_modo != modo_actual || vp.lock().unwrap().pipeline.is_none();
                     *l_modo = modo_actual.to_string();
+                    drop(l_modo);
                     aplicar_estilos(&ui_local, &p, &vp, modo_actual, forzar_video);
                     actualizar_overlay_estilos(
                         &ui_local,
@@ -4063,6 +4196,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         modo_actual,
                         ui_local.get_overlay_solo_texto(),
                     );
+                    previa.mostrar_texto(&texto, &ref_str, true);
                 });
             }
 
@@ -4151,6 +4285,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 diapos.clone(),
                             ))));
                             ui.set_active_estrofa_index(0);
+                            ui.set_preview_estrofa_index(-1);
                             ui.set_scroll_to_y(0.0);
                             if !diapos.is_empty() {
                                 ui.invoke_proyectar_estrofa(
@@ -4217,12 +4352,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                         VecModel::from(diapos.clone()),
                                     )));
                                     ui.set_active_estrofa_index(target_index);
-                                    let offset = target_index as f32 * 115.0;
-                                    ui.set_scroll_to_y(if offset > 150.0 {
-                                        -(offset - 150.0)
-                                    } else {
-                                        0.0
-                                    });
+                                    ui.set_preview_estrofa_index(-1);
+                                    ui.invoke_mostrar_versiculo(target_index);
                                     if (target_index as usize) < diapos.len() {
                                         let text = diapos[target_index as usize].texto.clone();
                                         let ord = diapos[target_index as usize].orden.clone();
@@ -4288,17 +4419,18 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                             versiculo_a_ui_fav(v, &fav_refs, &titulo)
                                         })
                                         .collect();
+                                    if let Some(d) = diapos.get(target_index as usize) {
+                                        ui.invoke_previsualizar_estrofa(
+                                            d.texto.clone(),
+                                            SharedString::from(format!("{}:{}", titulo, d.orden)),
+                                        );
+                                    }
                                     ui.set_estrofas_actuales(ModelRc::from(Rc::new(
                                         VecModel::from(diapos),
                                     )));
                                     ui.set_active_estrofa_index(-1); // ← AGREGAR: evita el falso "EN VIVO" en la preview
                                     ui.set_preview_estrofa_index(target_index);
-                                    let offset = target_index as f32 * 115.0;
-                                    ui.set_scroll_to_y(if offset > 150.0 {
-                                        -(offset - 150.0)
-                                    } else {
-                                        0.0
-                                    });
+                                    ui.invoke_mostrar_versiculo(target_index);
                                     // ⚠️ SIN invoke_proyectar_estrofa → segunda pantalla intacta
                                     ui.invoke_focus_panel();
                                 });
@@ -4384,7 +4516,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let medidor_se = medidor_win.as_weak();
                 let state_sync = Arc::clone(&state);
                 let overlay_sync = Arc::clone(&overlay_estado);
+                let previa = Rc::clone(&previa);
                 ui.on_sync_estilos(move || {
+                    previa.refrescar_luego();
                     let ui = ui_h.unwrap();
                     let p = p_h.unwrap();
                     if bloqueo.load(Ordering::Acquire) {
@@ -4470,7 +4604,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let _modo_vivo = Arc::clone(&modo_en_vivo);
                 let bsc_font = build_and_save_config.clone();
                 let medidor_sfs = medidor_win.as_weak();
+                let previa = Rc::clone(&previa);
                 ui.on_sync_font_scale(move || {
+                    previa.refrescar_luego();
                     let ui = ui_h.unwrap();
                     let p = p_h.unwrap();
                     let active_idx = ui.get_active_estrofa_index();
@@ -4542,7 +4678,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let modo_vivo = Arc::clone(&modo_en_vivo);
                 let bsc_fuente = build_and_save_config.clone();
                 let medidor_cf = medidor_win.as_weak();
+                let previa = Rc::clone(&previa);
                 ui.on_cambiar_fuente_proyeccion(move |fuente| {
+                    previa.refrescar_luego();
                     let ui = ui_h.unwrap();
                     let p = p_h.unwrap();
                     p.set_text_font_family(fuente.clone());
@@ -6047,6 +6185,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     name:       file_name,
                     thumb_path: thumb_path_str,
                     pages:      saved_pages_paths,
+                    ultima:     None,
                 });
 
                 let ui_fin    = ui_t.clone();
@@ -6079,6 +6218,14 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 ui.on_seleccionar_pdf(move |idx| {
                     let ui = ui_pdf_sel.unwrap();
                     ui.set_selected_pdf_idx(idx);
+                    let ultima = state_pdf_s
+                        .read()
+                        .unwrap()
+                        .get(idx as usize)
+                        .and_then(|pdf| pdf.ultima)
+                        .map_or(-1, |pagina| pagina as i32);
+                    ui.set_pdf_ultima_pagina(ultima);
+                    ui.set_pdf_scroll_y(0.0);
                     ui.set_pdf_pages(ModelRc::from(Rc::new(VecModel::<slint::Image>::from(
                         vec![],
                     ))));
@@ -6123,6 +6270,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                     ui.set_pdf_pages(ModelRc::from(Rc::new(VecModel::from(
                                         pages_img,
                                     ))));
+                                    // Vuelve a la última página, y la proyecta si se pidió.
+                                    ui.invoke_mostrar_pagina_pdf(ui.get_pdf_ultima_pagina());
+                                    let pendiente = ui.get_pdf_proyectar_al_cargar();
+                                    ui.set_pdf_proyectar_al_cargar(-1);
+                                    if pendiente >= 0 {
+                                        ui.invoke_proyectar_pdf_pagina(pendiente);
+                                    }
                                 }
                             }
                         });
@@ -6138,12 +6292,22 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let bloqueo = Arc::clone(&bloqueo_estilos);
                 let pdf_state_proj = Arc::clone(&pdf_state);
                 let overlay_pdf = Arc::clone(&overlay_estado);
+                let previa = Rc::clone(&previa);
                 ui.on_proyectar_pdf_pagina(move |page_idx| {
                     let ui = ui_pdf_proj.unwrap();
                     let p = p_pdf.unwrap();
                     bloqueo.store(true, Ordering::Release);
                     ui.set_is_video_projecting(false);
                     ui.set_active_pdf_page(page_idx);
+                    ui.set_pdf_en_vivo(ui.get_selected_pdf_idx());
+                    ui.set_pdf_ultima_pagina(page_idx);
+                    {
+                        let mut pdfs = pdf_state_proj.write().unwrap();
+                        if let Some(pdf) = pdfs.get_mut(ui.get_selected_pdf_idx() as usize) {
+                            pdf.ultima = Some(page_idx as usize);
+                        }
+                        actualizar_atajos_pdf(&ui, &pdfs);
+                    }
                     let current_pages = ui.get_pdf_pages();
                     if let Some(miniatura) = current_pages.row_data(page_idx as usize) {
                         let ruta_pagina = pdf_state_proj
@@ -6154,13 +6318,16 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         let img = ruta_pagina
                             .as_deref()
                             .and_then(cargar_imagen_completa)
-                            .unwrap_or(miniatura);
+                            .unwrap_or_else(|| miniatura.clone());
                         detener_todo_video(&p, &vp_pdf, &vp_lib_pdf); // ← REEMPLAZA a "vp_pdf.lock().unwrap().detener();" + las 2 líneas de biblioteca_video_frame
                         p.set_es_video(false);
                         limpiar_texto_proyeccion(&p);
                         p.set_fondo_imagen_aspecto(slint::SharedString::from("contain"));
                         p.set_fondo_imagen(img);
                         p.set_mostrar_imagen(true);
+                        p.set_fondo_opacity(0.0);
+                        dejar_estrofa(&ui);
+                        previa.mostrar_pagina(miniatura);
 
                         // ── Notificar a OBS ──
                         if ui.get_overlay_solo_texto() {
@@ -6189,6 +6356,46 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
+                });
+            }
+
+            {
+                let ui_atajo = ui.as_weak();
+                let pdfs = Arc::clone(&pdf_state);
+                ui.on_abrir_atajo_pdf(move |idx, proyectar| {
+                    let ui = ui_atajo.unwrap();
+                    let Some(pagina) = pdfs
+                        .read()
+                        .unwrap()
+                        .get(idx as usize)
+                        .and_then(|pdf| pdf.ultima)
+                    else {
+                        return;
+                    };
+                    let pagina = pagina as i32;
+                    ui.set_active_tab(SharedString::from("pdf"));
+                    if ui.get_selected_pdf_idx() == idx && ui.get_pdf_pages().row_count() > 0 {
+                        ui.invoke_mostrar_pagina_pdf(pagina);
+                        if proyectar {
+                            ui.invoke_proyectar_pdf_pagina(pagina);
+                        }
+                    } else {
+                        ui.set_pdf_proyectar_al_cargar(if proyectar { pagina } else { -1 });
+                        ui.invoke_seleccionar_pdf(idx);
+                    }
+                });
+                let ui_quitar = ui.as_weak();
+                let pdfs = Arc::clone(&pdf_state);
+                ui.on_quitar_atajo_pdf(move |idx| {
+                    let ui = ui_quitar.unwrap();
+                    let mut pdfs = pdfs.write().unwrap();
+                    if let Some(pdf) = pdfs.get_mut(idx as usize) {
+                        pdf.ultima = None;
+                    }
+                    if ui.get_selected_pdf_idx() == idx {
+                        ui.set_pdf_ultima_pagina(-1);
+                    }
+                    actualizar_atajos_pdf(&ui, &pdfs);
                 });
             }
 
@@ -6297,6 +6504,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let refresh_multimedia_mm = refresh_multimedia.clone();
                 let bsc_multi_mm = build_and_save_config.clone();
                 let overlay_mm = Arc::clone(&overlay_estado);
+                let previa = Rc::clone(&previa);
                 ui.on_proyectar_multimedia(move |idx| {
                     let p = p_handle.unwrap();
                     let ui_local = ui_h.unwrap();
@@ -6327,6 +6535,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     if let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&ruta)) {
+                        dejar_pdf(&ui_local);
+                        dejar_estrofa(&ui_local);
                         detener_todo_video(&p, &vp, &vp_lib_mm); // ← REEMPLAZA a "vp.lock().unwrap().detener();" y las 2 líneas de biblioteca_video_frame
                         p.set_es_video(false);
                         p.set_bg_color(slint::Color::from_rgb_u8(0, 0, 0));
@@ -6356,7 +6566,64 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             _ => "contain".to_string(),
                         };
                         e.usar_imagen(&ruta, content_type_desde_extension(&ruta));
+                        drop(e);
+                        previa.en_vivo_otra_cosa();
                     }
+                });
+            }
+            {
+                let ui_h = ui.as_weak();
+                let multi_state = Arc::clone(&multimedia_state);
+                let refrescar = refresh_multimedia.clone();
+                let guardar = build_and_save_config.clone();
+                let udd = user_data_dir_cfg.clone();
+                // Las descargas terminan en otro hilo; la biblioteca se actualiza en el de la ventana.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let agregar: Rc<dyn Fn()> = Rc::new({
+                    let ui_h = ui_h.clone();
+                    move || {
+                        while let Ok(resultado) = rx.try_recv() {
+                            let ui = ui_h.unwrap();
+                            ui.set_agregando_enlace(false);
+                            let (ruta, nombre): (PathBuf, String) = match resultado {
+                                Ok(imagen) => imagen,
+                                Err(error) => {
+                                    let error: String = error;
+                                    mostrar_aviso(&ui_h, &error);
+                                    continue;
+                                }
+                            };
+                            let path = ruta.to_string_lossy().to_string();
+                            let indice = {
+                                let mut items = multi_state.write().unwrap();
+                                match items.iter().position(|i| i.path == path) {
+                                    Some(existente) => existente,
+                                    None => {
+                                        items.push(MediaData {
+                                            path,
+                                            name: nombre,
+                                            aspecto: "centro".to_string(),
+                                            is_loop: false,
+                                        });
+                                        items.len() - 1
+                                    }
+                                }
+                            };
+                            refrescar();
+                            guardar();
+                            ui.set_selected_media_idx(indice as i32);
+                            ui.invoke_seleccionar_media_item(indice as i32);
+                        }
+                    }
+                });
+                RECIBIR_IMAGEN.set(Some(agregar));
+                ui.on_agregar_imagen_url(move |enlace| {
+                    ui_h.unwrap().set_agregando_enlace(true);
+                    let (tx, udd, enlace) = (tx.clone(), udd.clone(), enlace.to_string());
+                    thread::spawn(move || {
+                        let _ = tx.send(imagen_web::agregar(&enlace, &udd));
+                        let _ = slint::invoke_from_event_loop(|| ejecutar_pendiente(&RECIBIR_IMAGEN));
+                    });
                 });
             }
             // ── Vídeos proyectables ──────────────────────────────────────────────────
@@ -6510,6 +6777,81 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             {
+                let ui_h = ui.as_weak();
+                let vid_state = Arc::clone(&video_state);
+                let refrescar = refresh_videos.clone();
+                let guardar = build_and_save_config.clone();
+                let udd = user_data_dir_cfg.clone();
+                let miniaturas = thumb_tx.clone();
+                let (tx, rx) =
+                    std::sync::mpsc::channel::<std::result::Result<(String, String), String>>();
+                let agregar: Rc<dyn Fn()> = Rc::new({
+                    let ui_h = ui_h.clone();
+                    move || {
+                        while let Ok(resultado) = rx.try_recv() {
+                            let ui = ui_h.unwrap();
+                            ui.set_agregando_enlace(false);
+                            let (path, name) = match resultado {
+                                Ok(video) => video,
+                                Err(error) => {
+                                    mostrar_aviso(&ui_h, &error);
+                                    continue;
+                                }
+                            };
+                            let indice = {
+                                let mut items = vid_state.write().unwrap();
+                                match items.iter().position(|i| i.path == path) {
+                                    Some(existente) => existente,
+                                    None => {
+                                        items.push(MediaData {
+                                            path,
+                                            name,
+                                            aspecto: "rellenar".to_string(),
+                                            is_loop: false,
+                                        });
+                                        items.len() - 1
+                                    }
+                                }
+                            };
+                            refrescar();
+                            guardar();
+                            ui.invoke_seleccionar_video_lista(indice as i32);
+                        }
+                    }
+                });
+                RECIBIR_VIDEO.set(Some(agregar));
+                ui.on_agregar_video_url(move |enlace| {
+                    ui_h.unwrap().set_agregando_enlace(true);
+                    let (tx, miniaturas) = (tx.clone(), miniaturas.clone());
+                    let (udd, enlace) = (udd.clone(), enlace.to_string());
+                    thread::spawn(move || {
+                        let resultado = video_web::consultar(&enlace).map(|video| {
+                            let ruta = video.enlace.direccion();
+                            if let Some(imagen) = video
+                                .miniatura
+                                .and_then(|datos| image::load_from_memory(&datos).ok())
+                            {
+                                let imagen = image::DynamicImage::ImageRgb8(
+                                    imagen.thumbnail(640, 640).into_rgb8(),
+                                );
+                                let _ = imagen.save(ruta_thumb_video(&ruta, &udd));
+                                let rgba = imagen.thumbnail(160, 160).into_rgba8();
+                                let _ = miniaturas.send((
+                                    ruta.clone(),
+                                    rgba.width(),
+                                    rgba.height(),
+                                    rgba.into_raw(),
+                                ));
+                            }
+                            (ruta, video.titulo)
+                        });
+                        let _ = tx.send(resultado);
+                        let _ = slint::invoke_from_event_loop(|| ejecutar_pendiente(&RECIBIR_VIDEO));
+                    });
+                });
+            }
+
+            {
                 let vid_state = Arc::clone(&video_state);
                 let refresh_clone = refresh_videos.clone();
                 let ui_handle = ui.as_weak();
@@ -6532,12 +6874,24 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let ui_handle = ui.as_weak();
                 let prev_sel = Arc::clone(&preview_player);
+                let vid_state = Arc::clone(&video_state);
+                let udd_sel = user_data_dir_cfg.clone();
                 ui.on_seleccionar_video_lista(move |idx| {
                     let ui = ui_handle.unwrap();
                     ui.set_selected_video_idx(idx);
                     prev_sel.lock().unwrap().detener();
                     ui.set_is_preview_playing(false);
-                    ui.set_preview_video_frame(slint::Image::default());
+                    // Los videos por enlace muestran su carátula.
+                    let caratula = vid_state
+                        .read()
+                        .unwrap()
+                        .get(idx as usize)
+                        .filter(|v| video_web::es_enlace(&v.path))
+                        .and_then(|v| {
+                            let ruta = ruta_thumb_video(&v.path, &udd_sel);
+                            cargar_imagen_completa(&ruta.to_string_lossy())
+                        });
+                    ui.set_preview_video_frame(caratula.unwrap_or_default());
                     ui.set_is_video_projecting(false);
                 });
             }
@@ -6550,6 +6904,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let ui = ui_handle.unwrap();
                     let state = vid_state.read().unwrap();
                     if let Some(item) = state.get(idx as usize) {
+                        if video_web::es_enlace(&item.path) {
+                            mostrar_aviso(&ui_handle, "Los videos por enlace se ven al proyectarlos.");
+                            return;
+                        }
                         let mut player = prev_clone.lock().unwrap();
                         let is_playing = ui.get_is_preview_playing();
                         if !is_playing {
@@ -6585,7 +6943,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let mut player = prev_clone.lock().unwrap();
                     if player.pipeline.is_none() {
                         let state = vid_state.read().unwrap();
-                        if let Some(item) = state.get(idx as usize) {
+                        if let Some(item) = state
+                            .get(idx as usize)
+                            .filter(|v| !video_web::es_enlace(&v.path))
+                        {
                             player.reproducir_preview(
                                 &item.path,
                                 ui.as_weak(),
@@ -6607,6 +6968,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let bloqueo = Arc::clone(&bloqueo_estilos);
                 let bsc_video_vv = build_and_save_config.clone();
                 let overlay_vid = Arc::clone(&overlay_estado);
+                let previa = Rc::clone(&previa);
+                let udd_web = user_data_dir_cfg.clone();
+                let pantalla_web = Arc::clone(&segunda_pantalla);
                 ui.on_proyectar_video(move |idx| {
                     let p = p_handle.unwrap();
                     let ui = ui_h.unwrap();
@@ -6619,6 +6983,66 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let Some((ruta, is_loop)) = item_info else {
                         return;
                     };
+
+                    if video_web::es_enlace(&ruta) {
+                        let Some(enlace) = video_web::analizar(&ruta) else {
+                            mostrar_aviso(&ui_h, "Ese enlace no se puede reproducir.");
+                            return;
+                        };
+                        // El reproductor necesita la pantalla abierta; se abre sola si hay proyector.
+                        if !p.window().is_visible() {
+                            const FALTA: &str = "Abre primero la pantalla con el botón LIVE.";
+                            if pantalla_web.lock().unwrap().is_none() {
+                                mostrar_aviso(&ui_h, FALTA);
+                                return;
+                            }
+                            ui.invoke_abrir_proyector();
+                            let (ui_h, p_handle) = (ui_h.clone(), p_handle.clone());
+                            slint::Timer::single_shot(
+                                std::time::Duration::from_millis(1200),
+                                move || {
+                                    if p_handle.unwrap().window().is_visible() {
+                                        ui_h.unwrap().invoke_proyectar_video(idx);
+                                    } else {
+                                        mostrar_aviso(&ui_h, FALTA);
+                                    }
+                                },
+                            );
+                            return;
+                        }
+                        detener_todo_video(&p, &vp_fondo_v, &vp_lib);
+                        p.set_mostrar_video_biblioteca(true);
+                        dejar_pdf(&ui);
+                        dejar_estrofa(&ui);
+                        {
+                            // El reproductor del sitio no se puede enviar a OBS.
+                            let mut e = overlay_vid.lock().unwrap();
+                            e.video_activo = false;
+                            e.texto.clear();
+                            e.referencia.clear();
+                        }
+                        previa.en_vivo_otra_cosa();
+                        match video_web::reproducir(
+                            p.window(),
+                            &udd_web,
+                            &enlace,
+                            is_loop,
+                            ui.get_is_proyector_muted(),
+                        ) {
+                            Ok(()) => {
+                                p.set_encima(!video_web::en_otra_ventana());
+                                ui.set_proyector_progress(0.0);
+                                ui.set_proyector_time(SharedString::from("00:00 / 00:00"));
+                                ui.set_is_video_projecting(true);
+                                ui.set_is_proyector_playing(true);
+                            }
+                            Err(error) => {
+                                ui.set_is_video_projecting(false);
+                                mostrar_aviso(&ui_h, &error);
+                            }
+                        }
+                        return;
+                    }
 
                     if !archivo_existe(&ruta) {
                         vid_state.write().unwrap().retain(|item| item.path != ruta);
@@ -6657,6 +7081,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     // NOTA: no tocamos p.set_es_video / p.set_bg_color / p.set_fondo_imagen / etc.
                     // Esas propiedades siguen describiendo el FONDO de biblias/cantos intacto.
                     vp_fondo_v.lock().unwrap().detener();
+                    detener_video_web(&p);
+                    dejar_pdf(&ui);
+                    dejar_estrofa(&ui);
+                    previa.en_vivo_otra_cosa();
                     p.set_mostrar_video_biblioteca(true);
                     vp_lib
                         .lock()
@@ -6688,7 +7116,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let overlay = Arc::clone(&overlay_estado);
                 ui.on_toggle_proyector_play(move || {
                     let ui = ui_h.unwrap();
-                    let is_playing = vp_controls.lock().unwrap().toggle_play_pause();
+                    let is_playing = if video_web::activo() {
+                        video_web::alternar()
+                    } else {
+                        vp_controls.lock().unwrap().toggle_play_pause()
+                    };
                     ui.set_is_proyector_playing(is_playing);
                     overlay.lock().unwrap().video_pausado = !is_playing;
                 });
@@ -6702,6 +7134,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let ui = ui_h.unwrap();
                     let new_mute = !ui.get_is_proyector_muted();
                     vp_mute.lock().unwrap().set_mute(new_mute);
+                    video_web::silenciar(new_mute);
                     ui.set_is_proyector_muted(new_mute);
                     overlay.lock().unwrap().video_silenciado = new_mute;
                 });
@@ -6711,6 +7144,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let vp_seek = Arc::clone(&biblioteca_video_player);
                 let overlay = Arc::clone(&overlay_estado);
                 ui.on_seek_proyector_video(move |percent| {
+                    if video_web::activo() {
+                        video_web::ir(percent);
+                        return;
+                    }
                     let player = vp_seek.lock().unwrap();
                     let (_, duration) = player.get_position_and_duration();
                     player.seek_percentage(percent);
@@ -6740,6 +7177,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
             let vp_timer = Arc::clone(&biblioteca_video_player);
             let ui_timer_handle = ui.as_weak();
+            let p_timer = proyector.as_weak();
             let overlay_timer = Arc::clone(&overlay_estado);
             let _video_timer = slint::Timer::default();
             _video_timer.start(
@@ -6748,13 +7186,35 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 move || {
                     if let Some(ui) = ui_timer_handle.upgrade() {
                         if ui.get_is_video_projecting() {
-                            let player = vp_timer.lock().unwrap();
-                            let (pos_ms, dur_ms) = player.get_position_and_duration();
-                            let playing = player.pipeline.as_ref().is_some_and(|pipeline| {
-                                pipeline.current_state() == gst::State::Playing
-                            });
-                            drop(player);
-                            {
+                            let web = video_web::estado();
+                            let en_web = web.is_some();
+                            let (pos_ms, dur_ms, playing) = if let Some(web) = web {
+                                if let Some(error) = web.error {
+                                    if let Some(p) = p_timer.upgrade() {
+                                        detener_video_web(&p);
+                                    }
+                                    ui.set_is_video_projecting(false);
+                                    mostrar_aviso(
+                                        &ui_timer_handle,
+                                        video_web::explicar_error(&error),
+                                    );
+                                    return;
+                                }
+                                ui.set_is_proyector_playing(web.sonando);
+                                (
+                                    (web.posicion * 1000.0) as u64,
+                                    (web.duracion * 1000.0) as u64,
+                                    web.sonando,
+                                )
+                            } else {
+                                let player = vp_timer.lock().unwrap();
+                                let (pos_ms, dur_ms) = player.get_position_and_duration();
+                                let playing = player.pipeline.as_ref().is_some_and(|pipeline| {
+                                    pipeline.current_state() == gst::State::Playing
+                                });
+                                (pos_ms, dur_ms, playing)
+                            };
+                            if !en_web {
                                 let mut overlay = overlay_timer.lock().unwrap();
                                 overlay.video_posicion = pos_ms as f64 / 1000.0;
                                 overlay.video_pausado = !playing;
@@ -7043,15 +7503,20 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                         if solo_previsualizar {
                                             ui.set_active_estrofa_index(-1);
                                             ui.set_preview_estrofa_index(target_idx);
+                                            if let Some(d) = diapos.get(target_idx as usize) {
+                                                ui.invoke_previsualizar_estrofa(
+                                                    d.texto.clone(),
+                                                    SharedString::from(format!(
+                                                        "{}:{}",
+                                                        titulo, d.orden
+                                                    )),
+                                                );
+                                            }
                                         } else {
                                             ui.set_active_estrofa_index(target_idx);
+                                            ui.set_preview_estrofa_index(-1);
                                         }
-                                        let offset = target_idx as f32 * 115.0;
-                                        ui.set_scroll_to_y(if offset > 150.0 {
-                                            -(offset - 150.0)
-                                        } else {
-                                            0.0
-                                        });
+                                        ui.invoke_mostrar_versiculo(target_idx);
                                         if !solo_previsualizar
                                             && (target_idx as usize) < diapos.len()
                                         {
@@ -7075,6 +7540,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let p_close = proyector.as_weak();
                 ui.window().on_close_requested(move || {
                     if let Some(p) = p_close.upgrade() {
+                        detener_video_web(&p);
                         p.hide().unwrap();
                     }
                     slint::CloseRequestResponse::HideWindow

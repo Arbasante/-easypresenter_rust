@@ -40,7 +40,9 @@ export component MedidorWindow inherits Window {
 export component ProjectorWindow inherits Window {
     icon: @image-url("../assets/icon.png");
     no-frame: true;
-    always-on-top: true;
+    // Se desactiva mientras un video por enlace se ve en la ventana del navegador (Linux).
+    in property <bool> encima: true;
+    always-on-top: root.encima;
     title: "";
 
     // 1. El fondo real de la ventana de Windows siempre será negro

@@ -35,6 +35,7 @@ cp -a usr %{buildroot}/
 
 %files
 /usr/bin/ReadyShow
+/usr/bin/readyshow-video
 /usr/share/readyshow
 /usr/share/applications/ReadyShow.desktop
 /usr/share/icons/hicolor/*/apps/ReadyShow.png

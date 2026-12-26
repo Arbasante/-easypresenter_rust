@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+#video,iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#telon{position:absolute;inset:0;background:#000;display:none}
+</style>
+<div id="video"></div><div id="telon"></div>
+<script>
+// Reproductor oficial de cada sitio. Rust lo maneja con `rs` y recibe su estado por `ipc`,
+// o consultando al programa cuando la página está en otro proceso.
+const c = /*DATOS*/null;
+const directo = location.hostname !== "127.0.0.1"; // página dentro del propio programa
+const cola = [];
+const avisar = o => directo ? window.ipc.postMessage(JSON.stringify(o)) : cola.push(o);
+const telon = ver => { document.getElementById("telon").style.display = ver ? "block" : "none"; };
+const cargar = url => { const s = document.createElement("script"); s.src = url; s.onerror = () => avisar({ error: "conexion" }); document.head.append(s); };
+const rs = { reproducir() {}, pausar() {}, ir() {}, silenciar() {} };
+let duracion = 0;
+if (!directo) {
+  let fallos = 0;
+  setInterval(async () => {
+    try {
+      const r = await fetch("estado", { method: "POST", body: JSON.stringify(Object.assign({}, ...cola.splice(0))) });
+      if (!r.ok) throw 0;
+      fallos = 0;
+      for (const orden of await r.json()) {
+        const [, nombre, valor] = orden.match(/^rs\.(\w+)\((.*)\)$/);
+        rs[nombre](valor ? JSON.parse(valor) : undefined);
+      }
+    } catch { if (++fallos > 3) { telon(true); window.close(); } }
+  }, 300);
+}
+// Al terminar se tapa: así no se proyectan los videos sugeridos por el sitio.
+const terminar = repetir => { if (c.bucle) repetir(); else { telon(true); avisar({ sonando: false }); } };
+const estado = (posicion, sonando) => avisar({ posicion, duracion, sonando });
+
+function marco(src) {
+  const f = document.createElement("iframe");
+  f.src = src; f.allow = "autoplay; encrypted-media; fullscreen";
+  document.getElementById("video").replaceWith(f);
+  return f;
+}
+
+if (c.sitio === "youtube") {
+  window.onYouTubeIframeAPIReady = () => {
+    const j = new YT.Player("video", {
+      width: "100%", height: "100%", videoId: c.id,
+      playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0, start: c.inicio, origin: location.origin },
+      events: {
+        onReady: () => {
+          if (c.mudo) j.mute();
+          j.playVideo();
+          setInterval(() => { duracion = j.getDuration() || 0; estado(j.getCurrentTime() || 0, j.getPlayerState() === 1 || j.getPlayerState() === 3); }, 500);
+        },
+        onStateChange: e => { if (e.data === 1) telon(false); if (e.data === 0) terminar(() => { j.seekTo(0, true); j.playVideo(); }); },
+        onError: e => avisar({ error: [100].includes(e.data) ? "no_existe" : [101, 150].includes(e.data) ? "no_permitido" : "codigo " + e.data }),
+      },
+    });
+    Object.assign(rs, { reproducir: () => j.playVideo(), pausar: () => j.pauseVideo(), ir: s => { telon(false); j.seekTo(s, true); j.playVideo(); }, silenciar: m => m ? j.mute() : j.unMute() });
+  };
+  cargar("https://www.youtube.com/iframe_api");
+} else if (c.sitio === "vimeo") {
+  const f = marco(c.src);
+  const s = document.createElement("script");
+  s.src = "https://player.vimeo.com/api/player.js";
+  s.onerror = () => avisar({ error: "conexion" });
+  s.onload = () => {
+    const j = new Vimeo.Player(f);
+    let sonando = false;
+    j.on("timeupdate", e => { duracion = e.duration; estado(e.seconds, sonando); });
+    j.on("play", e => { sonando = true; telon(false); duracion = e.duration; estado(e.seconds, true); });
+    j.on("pause", e => { sonando = false; estado(e.seconds, false); });
+    j.on("ended", () => terminar(() => j.setCurrentTime(0).then(() => j.play())));
+    j.ready().then(() => j.play()).catch(e => avisar({ error: e.name === "NotFoundError" ? "no_existe" : e.name === "PrivacyError" ? "no_permitido" : e.name }));
+    Object.assign(rs, { reproducir: () => j.play(), pausar: () => j.pause(), ir: t => { telon(false); j.setCurrentTime(t).then(() => j.play()); }, silenciar: m => j.setMuted(m) });
+  };
+  document.head.append(s);
+} else if (c.sitio === "tiktok") {
+  const f = marco(c.src);
+  const pedir = (type, value) => f.contentWindow.postMessage({ type, value, "x-tiktok-player": true }, "*");
+  let posicion = 0, sonando = false;
+  addEventListener("message", e => {
+    const m = e.data;
+    if (e.source !== f.contentWindow || !m || !m["x-tiktok-player"]) return;
+    if (m.type === "onPlayerReady") { pedir(c.mudo ? "mute" : "unMute"); pedir("play"); }
+    if (m.type === "onCurrentTime") { posicion = m.value.currentTime; duracion = m.value.duration; estado(posicion, sonando); }
+    if (m.type === "onStateChange") { sonando = m.value === 1 || m.value === 3; if (m.value === 1) telon(false); if (m.value === 0) terminar(() => { pedir("seekTo", 0); pedir("play"); }); else estado(posicion, sonando); }
+    if (m.type === "onError" || m.type === "onPlayerError") avisar({ error: "no_permitido" });
+  });
+  Object.assign(rs, { reproducir: () => pedir("play"), pausar: () => pedir("pause"), ir: t => { telon(false); pedir("seekTo", t); pedir("play"); }, silenciar: m => pedir(m ? "mute" : "unMute") });
+}
+</script>
+</html>

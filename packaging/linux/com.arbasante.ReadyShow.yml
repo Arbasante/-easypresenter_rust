@@ -1,7 +1,8 @@
 app-id: com.arbasante.ReadyShow
-runtime: org.freedesktop.Platform
-runtime-version: '25.08'
-sdk: org.freedesktop.Sdk
+# GNOME 50 = Freedesktop 25.08 + WebKitGTK, para los videos por enlace.
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
 command: ReadyShow
 rename-desktop-file: ReadyShow.desktop
 rename-icon: ReadyShow
@@ -12,7 +13,7 @@ finish-args:
   - --share=ipc
   - --device=dri
   - --socket=pulseaudio
-  # OBS output, Drive backups and online images.
+  # OBS output, Drive backups, online images and videos.
   - --share=network
   # Preserve access to saved media paths; file dialogs use the document portal.
   - --filesystem=home:ro

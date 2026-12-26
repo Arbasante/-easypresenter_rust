@@ -2,6 +2,8 @@ import { CampoTextoCanto, ResultadoPegado } from "canto_text_input.slint";
 export { ResultadoPegado }
 import { VerticalBox, HorizontalBox, ScrollView, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { ProjectorWindow, MedidorWindow } from "projector_ui.slint";
+import { ContenidoPrevia, PanelPrevia } from "previa.slint";
+export { ContenidoPrevia }
 
 import { Theme } from "theme.slint";
 
@@ -42,6 +44,7 @@ export struct DiapositivaUI { orden: string, texto: string, font_size: float, fa
 export struct ChapterRow { caps: [int] }
 export struct MediaItem { id: int, nombre: string, path: string, img: image, aspecto: string, is_loop: bool, }
 export struct VideoGaleriaItem { nombre: string, path: string, img: image }
+export struct AtajoPdf { pdf: int, nombre: string, pagina: int }
 export struct PdfItem { id: int, nombre: string, miniatura: image, total_paginas: int }
 
 export component SplashWindow inherits Window {
@@ -275,6 +278,53 @@ export component IdentifyWindow inherits Window {
 // ─────────────────────────────────────────────────────────────
 // Barra de desplazamiento siempre visible. La de Fluent se reduce a 2px sin
 // el ratón encima y casi no se ve sobre las tarjetas.
+component BotonFila inherits Rectangle {
+    in property <string> text;
+    in property <color> resalte: Theme.accent;
+    callback clicked;
+    background: transparent;
+    Rectangle {
+        height: 20px; border-radius: 4px; border-width: 1px;
+        background: Theme.surface_card;
+        border-color: toque.has-hover ? root.resalte : transparent;
+        toque := TouchArea { clicked => { root.clicked(); } }
+        Text {
+            text: root.text;
+            color: toque.has-hover ? root.resalte : Theme.text_secondary;
+            font-size: 10px; font-weight: Theme.font_weight_body;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
+// Campo para pegar un enlace encima de la biblioteca de imágenes o videos.
+component BarraEnlace inherits Rectangle {
+    in property <string> ejemplo;
+    in property <bool> ocupada;
+    callback agregar(string);
+    height: 42px;
+    background: Theme.surface_list;
+    function enviar() {
+        if (!root.ocupada && campo.text != "") { root.agregar(campo.text); campo.text = ""; }
+    }
+    HorizontalLayout {
+        padding: 6px; spacing: 6px;
+        campo := LineEdit {
+            horizontal-stretch: 1; height: 30px; font-size: 12px;
+            placeholder-text: root.ocupada ? "Agregando…" : root.ejemplo;
+            enabled: !root.ocupada;
+            accepted => { root.enviar(); }
+        }
+        Rectangle {
+            width: 66px; height: 30px; border-radius: Theme.radius_control;
+            background: toque.has-hover ? Theme.accent_hover : Theme.accent_fill;
+            opacity: root.ocupada ? 0.5 : 1;
+            toque := TouchArea { clicked => { root.enviar(); } }
+            Text { text: "Agregar"; color: Theme.text_on_accent; font-size: 12px; font-weight: Theme.font_weight_body; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+}
+
 component BarraVertical inherits Rectangle {
     in property <length> alto-visible;
     in property <length> alto-contenido;
@@ -459,6 +509,27 @@ Timer {
     }
     in-out property <length> scroll_to_y: 0px;
 
+    // ── Pantalla pequeña de previsualización ──
+    in property <ContenidoPrevia> previa;
+    in property <image> previa_video;
+    in-out property <bool> previa_oculta: false;
+    in-out property <bool> previa_flotante: false;
+    property <bool> previa-anclada: !root.previa_oculta && !root.previa_flotante;
+    in-out property <length> previa_alto: 206px;
+    in-out property <length> previa_x: 340px;
+    in-out property <length> previa_y: 120px;
+    in-out property <length> previa_ancho: 420px; // flotante
+    callback previsualizar_estrofa(string, string); // texto, referencia
+    callback previa_cambiada(); // visible, tamaño o lugar: Rust lo guarda
+    changed previa_oculta => { root.previa_cambiada(); }
+    changed previa_flotante => { root.previa_cambiada(); }
+    public function restaurar_previa() {
+        root.previa_alto = 206px;
+        root.previa_flotante = false;
+        root.previa_oculta = false;
+        root.previa_cambiada();
+    }
+
     in-out property <bool> mostrar_personalizar: false;
     in-out property <string> modal_tab: "biblias";
     
@@ -506,6 +577,19 @@ property <[string]> fuentes_disponibles: [
     in-out property <float> pdf_import_progress: 0.0;
     in-out property <string> pdf_import_filename: "";
 
+    // Página en vivo solo del PDF que se proyecta; la última de cada PDF queda en azul.
+    in-out property <int> pdf_en_vivo: -1;
+    in-out property <int> pdf_ultima_pagina: -1;
+    in-out property <int> pdf_proyectar_al_cargar: -1;
+    in property <[AtajoPdf]> atajos_pdf: [];
+    in-out property <length> pdf_scroll_y: 0px;
+    callback abrir_atajo_pdf(int, bool); // PDF, proyectar
+    callback quitar_atajo_pdf(int);
+    // Deja a la vista la fila de la página: 3 por fila, 220px de alto y 16px de separación.
+    public function mostrar_pagina_pdf(indice: int) {
+        root.pdf_scroll_y = -clamp(floor(max(0, indice) / 3) * 236px - 60px, 0px, max(0px, ceil(root.pdf_pages.length / 3) * 236px + 16px - panel-focus.height));
+    }
+
     callback agregar_pdf();
     callback eliminar_pdf(int);
     callback seleccionar_pdf(int);
@@ -549,6 +633,11 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     in-out property <length> menu_media_x: 0px;
     in-out property <length> menu_media_y: 0px;
     in-out property <bool> mostrar_submenu_aspecto: false;
+
+    // Imágenes y videos por enlace
+    in-out property <bool> agregando_enlace: false;
+    callback agregar_imagen_url(string);
+    callback agregar_video_url(string);
 
     callback agregar_multimedia();
     callback eliminar_multimedia(int);
@@ -640,6 +729,11 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     callback bible-chapter-selected(int);
 
     public function focus_panel() { panel-focus.focus(); }
+    // Deja el versículo a la vista sin pasarse del final: corregirlo después se ve como un salto.
+    // Cada tarjeta mide 103px más 12px de separación; la lista añade 16px arriba y abajo.
+    public function mostrar_versiculo(indice: int) {
+        root.scroll_to_y = -clamp(indice * 115px - 150px, 0px, max(0px, root.estrofas_actuales.length * 115px + 20px - panel-focus.height));
+    }
     // Al cerrarse una ventana emergente su foco desaparece: devolverlo al panel
     // mantiene las flechas para avanzar estrofas y versículos.
     changed mostrar_personalizar => { if (!self.mostrar_personalizar) { self.focus_panel(); } }
@@ -938,7 +1032,14 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                         Rectangle {
                             visible: root.active-tab == "imagenes";
                             vertical-stretch: 1; background: Theme.surface_list; border-width: 0px; border-color: Theme.border_subtle;
+                            BarraEnlace {
+                                y: 0px;
+                                ejemplo: "Pega el enlace de una imagen";
+                                ocupada: root.agregando_enlace;
+                                agregar(enlace) => { root.agregar_imagen_url(enlace); }
+                            }
                             TouchArea {
+                                y: 42px; height: parent.height - 42px;
                                 pointer-event(e) => {
                                     if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
                                         root.menu_media_idx = -1;
@@ -1000,7 +1101,14 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                         Rectangle {
                             visible: root.active-tab == "videos";
                             vertical-stretch: 1; background: Theme.surface_list; border-width: 0px; border-color: Theme.border_subtle;
+                            BarraEnlace {
+                                y: 0px;
+                                ejemplo: "YouTube, Vimeo o TikTok";
+                                ocupada: root.agregando_enlace;
+                                agregar(enlace) => { root.agregar_video_url(enlace); }
+                            }
                             TouchArea {
+                                y: 42px; height: parent.height - 42px;
                                 pointer-event(e) => {
                                     if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
                                         root.menu_video_idx = -1;
@@ -1118,10 +1226,16 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                     }
 
                     // ── SECCIÓN FAVORITOS ───────────────────────
-                    Rectangle {
+                    favoritos := Rectangle {
+                        // La previsualización llena como máximo este recuadro, menos su título.
+                        property <length> maximo-previa: max(90px, self.height - 32px);
+                        property <length> alto-previa: clamp(root.previa_alto, 90px, self.maximo-previa);
+                        min-height: 122px;
                         vertical-stretch: 1; background: Theme.surface_sidebar;
                         border-width: 0px; border-color: Theme.border_subtle;
 
+                        Rectangle {
+                        y: 0px; height: parent.height - (root.previa-anclada ? favoritos.alto-previa : 0px);
                         VerticalLayout {
                             // Encabezado favoritos
                             Rectangle {
@@ -1151,15 +1265,41 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                             // Lista de favoritos
                             Rectangle {
                                 vertical-stretch: 1; clip: true;
-                                if (root.favoritos_visibles.length == 0) : Text {
+                                if (root.favoritos_visibles.length == 0 && root.atajos_pdf.length == 0) : Text {
                                     text: root.favoritos_tab == "cantos" ? "Pulsa la estrella (☆) en un canto\npara agregarlo a esta lista" : "Pulsa la estrella (☆) en un versículo\npara agregarlo a esta lista";
                                     color: Theme.text_muted; font-size: 11px; font-weight: Theme.font_weight_body;
                                     horizontal-alignment: center; vertical-alignment: center;
                                     wrap: word-wrap; width: 100%; height: 100%;
                                 }
-                                if (root.favoritos_visibles.length > 0) : ScrollView {
+                                if (root.favoritos_visibles.length > 0 || root.atajos_pdf.length > 0) : ScrollView {
                                     VerticalLayout {
-                                        padding: 4px; spacing: 0px;
+                                        padding: 4px; spacing: 0px; alignment: start;
+                                        // Atajos: última página proyectada de cada PDF.
+                                        for atajo in root.atajos_pdf : fila-atajo := Rectangle {
+                                            height: 34px; border-radius: 4px;
+                                            property <bool> en-vivo: atajo.pdf == root.pdf_en_vivo;
+                                            background: toque-atajo.has-hover ? Theme.accent_soft : transparent;
+                                            toque-atajo := TouchArea { clicked => { root.abrir_atajo_pdf(atajo.pdf, false); } }
+                                            HorizontalLayout {
+                                                padding-left: 9px; padding-right: 9px; spacing: 8px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        width: 40px; height: 18px; border-radius: 3px;
+                                                        background: fila-atajo.en-vivo ? Theme.danger_fill : Theme.accent_fill;
+                                                        Text { text: "PDF"; color: Theme.text_on_accent; font-size: 10px; font-weight: Theme.font_weight_body; horizontal-alignment: center; vertical-alignment: center; }
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "Pág. " + (atajo.pagina + 1) + " · " + atajo.nombre;
+                                                    color: toque-atajo.has-hover ? Theme.accent : Theme.text_secondary;
+                                                    font-size: 12px; font-weight: Theme.font_weight_body;
+                                                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                                                }
+                                                BotonFila { text: "Proyectar"; width: 54px; resalte: Theme.danger; clicked => { root.abrir_atajo_pdf(atajo.pdf, true); } }
+                                                BotonFila { text: "Quitar"; width: 40px; resalte: Theme.danger; clicked => { root.quitar_atajo_pdf(atajo.pdf); } }
+                                            }
+                                        }
                                         for fav[idx] in root.favoritos_visibles : Rectangle {
                                             height: 34px; border-radius: 4px;
                                             background: touch-fav.has-hover ? Theme.warning_soft : transparent;
@@ -1238,7 +1378,25 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                 }
                             }
                         }
+                        }
                         Rectangle { y: 0px; height: 1px; width: 100%; background: Theme.separator_main; }
+
+                        // ── PREVISUALIZACIÓN ANCLADA ──
+                        if (root.previa-anclada) : PanelPrevia {
+                            y: parent.height - self.height; height: favoritos.alto-previa;
+                            contenido: root.previa; video: root.previa_video;
+                            cambiar-anclaje => { root.previa_flotante = true; }
+                            cerrar => { root.previa_oculta = true; }
+                            Rectangle { y: 0px; height: 1px; background: Theme.separator_main; }
+                            // Borde superior: arrastrar para cambiar el tamaño.
+                            tirador := TouchArea {
+                                y: -3px; height: 8px;
+                                mouse-cursor: ns-resize;
+                                moved => { root.previa_alto = clamp(favoritos.alto-previa - (self.mouse-y - self.pressed-y), 90px, favoritos.maximo-previa); }
+                                pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.previa_cambiada(); } }
+                                Rectangle { y: 2px; height: 2px; background: tirador.has-hover || tirador.pressed ? Theme.accent : transparent; }
+                            }
+                        }
                     }
                 }
                 Rectangle {
@@ -1427,33 +1585,43 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
 
                     panel-focus := FocusScope {
                         vertical-stretch: 1;
+                        function proyectar-previa() {
+                            root.active_estrofa_index = root.preview_estrofa_index >= 0 && root.preview_estrofa_index < root.estrofas_actuales.length ? root.preview_estrofa_index : 0;
+                            root.proyectar_estrofa(root.estrofas_actuales[root.active_estrofa_index].texto, root.active-tab == "biblias" ? root.elemento_seleccionado + ":" + root.estrofas_actuales[root.active_estrofa_index].orden : "");
+                            if (root.active-tab == "biblias") {
+                                root.mostrar_versiculo(root.active_estrofa_index);
+                            } else if (root.active_estrofa_index == 0) {
+                                root.scroll_to_y = 0px;
+                            }
+                        }
                         key-pressed(event) => {
                             if (root.estrofas_actuales.length > 0 && (root.active-tab == "cantos" || root.active-tab == "biblias")) {
                                 if (event.text == Key.UpArrow) {
-                                    if (root.active_estrofa_index > 0) {
+                                    if (root.active_estrofa_index == -1 && root.preview_estrofa_index >= 0) {
+                                        panel-focus.proyectar-previa();
+                                    } else if (root.active_estrofa_index > 0) {
                                         root.active_estrofa_index -= 1;
                                         root.proyectar_estrofa(root.estrofas_actuales[root.active_estrofa_index].texto, root.active-tab == "biblias" ? root.elemento_seleccionado + ":" + root.estrofas_actuales[root.active_estrofa_index].orden : "");
                                         
-                                        // Scroll dinámico con valor NEGATIVO para enlace bidireccional
+                                        // Los cantos se desplazan desde su tarjeta, que conoce su altura real.
                                         if (root.active-tab == "biblias") {
-                                            root.scroll_to_y = -max(0px, root.active_estrofa_index * 115px - 150px);
+                                            root.mostrar_versiculo(root.active_estrofa_index);
                                         }
                                     }
                                     return accept;
                                 }
                                 if (event.text == Key.DownArrow) {
-                                    if (root.active_estrofa_index < root.estrofas_actuales.length - 1) {
+                                    if (root.active_estrofa_index == -1) {
+                                        // Sigue desde la tarjeta azul (previa o donde iba), si la hay.
+                                        if (root.estrofas_actuales.length > 0) { panel-focus.proyectar-previa(); }
+                                    } else if (root.active_estrofa_index < root.estrofas_actuales.length - 1) {
                                         root.active_estrofa_index += 1;
                                         root.proyectar_estrofa(root.estrofas_actuales[root.active_estrofa_index].texto, root.active-tab == "biblias" ? root.elemento_seleccionado + ":" + root.estrofas_actuales[root.active_estrofa_index].orden : "");
                                         
-                                        // Scroll dinámico con valor NEGATIVO para enlace bidireccional
+                                        // Los cantos se desplazan desde su tarjeta, que conoce su altura real.
                                         if (root.active-tab == "biblias") {
-                                            root.scroll_to_y = -max(0px, root.active_estrofa_index * 115px - 150px);
+                                            root.mostrar_versiculo(root.active_estrofa_index);
                                         }
-                                    } else if (root.active_estrofa_index == -1) {
-                                        root.active_estrofa_index = 0;
-                                        root.proyectar_estrofa(root.estrofas_actuales[root.active_estrofa_index].texto, root.active-tab == "biblias" ? root.elemento_seleccionado + ":" + root.estrofas_actuales[root.active_estrofa_index].orden : "");
-                                        root.scroll_to_y = 0px;
                                     }
                                     return accept;
                                 }
@@ -1508,11 +1676,12 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                                 property <bool> canto-seleccionado: root.active-tab == "cantos" && idx == root.active_estrofa_index;
                                                 changed canto-seleccionado => {
                                                     if (self.canto-seleccionado) {
-                                                        root.scroll_to_y = min(0px, root.scroll_to_y + 150px - (self.absolute-position.y - estrofas-scroll.absolute-position.y));
+                                                        // Acotado aquí mismo: pasarse del final y corregirlo después se ve como un salto.
+                                                        root.scroll_to_y = clamp(root.scroll_to_y + 150px - (self.absolute-position.y - estrofas-scroll.absolute-position.y), estrofas-scroll.tope-inferior, 0px);
                                                     }
                                                 }
-                                                // Rojo: en vivo. Azul: vista previa con Shift+Enter, sin proyectar.
-                                                property <bool> en-previa: root.active-tab == "biblias" && root.active_estrofa_index == -1 && idx == root.preview_estrofa_index;
+                                                // Rojo: en vivo. Azul: en la previsualización, sin proyectar.
+                                                property <bool> en-previa: idx == root.preview_estrofa_index && idx != root.active_estrofa_index;
                                                 border-radius: Theme.radius_surface; border-width: self.en-previa ? 2px : 1px;
                                                 background: idx == root.active_estrofa_index
                                                     ? Theme.danger_soft
@@ -1571,18 +1740,40 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                                             }
                                                         }
 
+                                                        HorizontalLayout {
+                                                        spacing: 4px;
+                                                        // Enviar a la pantalla pequeña sin proyectar.
+                                                        Rectangle {
+                                                            width: 54px; height: 18px; border-radius: 4px; border-width: 1px;
+                                                            background: tarjeta.en-previa ? Theme.accent_fill : (toque-previa.has-hover ? Theme.accent_soft : transparent);
+                                                            border-color: tarjeta.en-previa || toque-previa.has-hover ? Theme.accent : Theme.border_subtle;
+                                                            toque-previa := TouchArea {
+                                                                clicked => {
+                                                                    root.preview_estrofa_index = idx;
+                                                                    root.previsualizar_estrofa(estrofa.texto, root.active-tab == "biblias" ? root.elemento_seleccionado + ":" + estrofa.orden : "");
+                                                                    panel-focus.focus();
+                                                                }
+                                                            }
+                                                            Text {
+                                                                text: "PREVIEW";
+                                                                color: tarjeta.en-previa ? Theme.text_on_accent : (toque-previa.has-hover ? Theme.accent : Theme.text_secondary);
+                                                                font-size: 10px; font-weight: Theme.font_weight_body;
+                                                                horizontal-alignment: center; vertical-alignment: center;
+                                                            }
+                                                        }
                                                         Rectangle {
                                                             width: 58px; height: 18px; border-radius: 4px; border-width: 1px;
-                                                            background: idx == root.active_estrofa_index ? Theme.danger_fill : (tarjeta.en-previa ? Theme.accent_fill : transparent);
+                                                            background: idx == root.active_estrofa_index ? Theme.danger_fill : transparent;
                                                             border-color: idx == root.active_estrofa_index
                                                                 ? Theme.danger_fill
                                                                 : (touch-estrofa.has-hover ? Theme.accent_fill : transparent);
                                                             Text {
-                                                                text: idx == root.active_estrofa_index ? "EN VIVO" : (tarjeta.en-previa ? "PREVIA" : "PROYECTAR");
-                                                                color: (idx == root.active_estrofa_index || tarjeta.en-previa ? Theme.text_on_accent : (touch-estrofa.has-hover ? Theme.accent : Theme.text_muted));
+                                                                text: idx == root.active_estrofa_index ? "EN VIVO" : "PROYECTAR";
+                                                                color: (idx == root.active_estrofa_index ? Theme.text_on_accent : (touch-estrofa.has-hover ? Theme.accent : Theme.text_muted));
                                                                 font-size: 10px; font-weight: Theme.font_weight_body;
                                                                 horizontal-alignment: center; vertical-alignment: center;
                                                             }
+                                                        }
                                                         }
                                                     }
 
@@ -1801,21 +1992,31 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     Text { text: "SELECCIONA O AGREGA UN PDF"; color: Theme.text_empty; font-size: 15px; font-weight: Theme.font_weight_body; horizontal-alignment: center; }
                                 }
                                 if (root.pdf_pages.length > 0) : ScrollView {
+                                    content-y <=> root.pdf_scroll_y;
                                     GridLayout {
                                         padding: 16px; spacing: 16px;
-                                        for page[idx] in root.pdf_pages : Rectangle {
+                                        for page[idx] in root.pdf_pages : hoja := Rectangle {
                                             row: idx / 3; col: mod(idx, 3);
                                             height: 220px; border-radius: Theme.radius_surface; clip: true;
                                             border-width: 2px;
-                                            border-color: idx == root.active_pdf_page ? Theme.danger : (touch-page.has-hover ? Theme.accent : transparent);
-                                            Image { source: page; width: 100%; height: 100%; image-fit: contain; }
+                                            property <bool> en-vivo: idx == root.active_pdf_page && root.selected_pdf_idx == root.pdf_en_vivo;
+                                            property <bool> ultima: !self.en-vivo && idx == root.pdf_ultima_pagina;
+                                            background: self.en-vivo ? Theme.danger_soft : (self.ultima ? Theme.accent_soft : transparent);
+                                            border-color: self.en-vivo ? Theme.danger_fill : (self.ultima || touch-page.has-hover ? Theme.accent_fill : transparent);
+                                            Image { x: 2px; y: 2px; source: page; width: parent.width - 4px; height: parent.height - 4px; image-fit: contain; }
+                                            if (hoja.en-vivo || hoja.ultima) : Rectangle {
+                                                x: parent.width - self.width - 8px; y: 8px;
+                                                width: hoja.en-vivo ? 58px : 82px; height: 20px; border-radius: 4px;
+                                                background: hoja.en-vivo ? Theme.danger_fill : Theme.accent_fill;
+                                                Text { text: hoja.en-vivo ? "EN VIVO" : "IBAS AQUÍ"; color: Theme.text_on_accent; font-size: 11px; font-weight: Theme.font_weight_body; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
                                             touch-page := TouchArea { clicked => { root.proyectar_pdf_pagina(idx); } }
                                             
                                             // Indicador de número de página
                                             Rectangle {
                                                 x: 8px; y: 8px; width: 28px; height: 28px; border-radius: 14px; 
-                                                background: idx == root.active_pdf_page ? Theme.danger_fill : Theme.media_overlay;
-                                                Text { text: idx + 1; color: idx == root.active_pdf_page ? Theme.text_on_accent : Theme.media_text; font-size: 13px; font-weight: Theme.font_weight_heading; horizontal-alignment: center; vertical-alignment: center; }
+                                                background: hoja.en-vivo ? Theme.danger_fill : (hoja.ultima ? Theme.accent_fill : Theme.media_overlay);
+                                                Text { text: idx + 1; color: hoja.en-vivo || hoja.ultima ? Theme.text_on_accent : Theme.media_text; font-size: 13px; font-weight: Theme.font_weight_heading; horizontal-alignment: center; vertical-alignment: center; }
                                             }
                                         }
                                     }
@@ -1825,6 +2026,30 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                     }
                 }
             }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  PREVISUALIZACIÓN FLOTANTE (menús y diálogos quedan por encima)
+    // ══════════════════════════════════════════════════════════════
+    if (!root.previa_oculta && root.previa_flotante) : flotante := PanelPrevia {
+        width: clamp(root.previa_ancho, 220px, root.width - 20px);
+        height: min(root.height - 20px, (self.width - 12px) * (root.previa.ancho > 0 ? root.previa.alto / root.previa.ancho : 0.5625) + 34px);
+        // Siempre a la vista, aunque la ventana principal se achique.
+        x: clamp(root.previa_x, 0px, root.width - self.width);
+        y: clamp(root.previa_y, 0px, root.height - self.height);
+        border-radius: Theme.radius_control; border-width: 1px; border-color: Theme.border_strong; clip: true;
+        contenido: root.previa; video: root.previa_video; flotante: true;
+        mover(dx, dy) => { root.previa_x = clamp(self.x + dx, 0px, root.width - self.width); root.previa_y = clamp(self.y + dy, 0px, root.height - self.height); }
+        soltado => { root.previa_cambiada(); }
+        cambiar-anclaje => { root.previa_flotante = false; }
+        cerrar => { root.previa_oculta = true; }
+        esquina := TouchArea {
+            x: parent.width - 18px; y: parent.height - 18px; width: 18px; height: 18px;
+            mouse-cursor: nwse-resize;
+            moved => { root.previa_ancho = clamp(flotante.width + self.mouse-x - self.pressed-x, 220px, root.width - 20px); }
+            pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.previa_cambiada(); } }
+            Path { width: 10px; height: 10px; x: 5px; y: 5px; stroke: esquina.has-hover ? Theme.accent : Theme.text_muted; stroke-width: 1.5px; commands: "M 10 0 L 0 10 M 10 5 L 5 10"; viewbox-width: 10; viewbox-height: 10; }
         }
     }
 
@@ -2293,7 +2518,7 @@ if (root.mostrar_menu_configuracion) : Rectangle {
     TouchArea { clicked => { root.mostrar_menu_configuracion = false; } }
     Rectangle {
         x: root.menu_configuracion_x; y: root.menu_configuracion_y;
-        width: 175px; height: 179px;
+        width: 210px; height: 213px;
         background: Theme.surface_popup;
             drop-shadow-color: Theme.shadow;
             drop-shadow-blur: Theme.popup_shadow_blur;
@@ -2332,6 +2557,10 @@ if (root.mostrar_menu_configuracion) : Rectangle {
                 }
             }
             MenuItem {
+                text: root.previa_oculta ? "Mostrar previsualización" : "Restaurar previsualización"; icon: "";
+                clicked => { root.mostrar_menu_configuracion = false; root.restaurar_previa(); }
+            }
+            MenuItem {
                 text: "Tema: " + Theme.name; icon: ""; has_submenu: true;
                 hovered => { root.mostrar_menu_tema = true; }
                 clicked => { root.mostrar_menu_tema = true; }
@@ -2340,7 +2569,7 @@ if (root.mostrar_menu_configuracion) : Rectangle {
     }
 // Submenú lateral; permite pasar del elemento Tema a sus opciones.
     if (root.mostrar_menu_tema) : Rectangle {
-        x: root.menu_configuracion_x + 173px; y: root.menu_configuracion_y + 140px;
+        x: root.menu_configuracion_x + 208px; y: root.menu_configuracion_y + 174px;
         width: 175px; height: 108px;
         background: Theme.surface_popup;
         border-radius: Theme.radius_surface;

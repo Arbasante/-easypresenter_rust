@@ -1,0 +1,165 @@
+import { Theme } from "theme.slint";
+
+// Copia en pequeño de lo que muestra (o mostraría) la pantalla de proyección.
+export struct ContenidoPrevia {
+    estado: string, // "" vacía, "previa" sin proyectar (azul), "vivo" proyectado (rojo)
+    texto: string,
+    referencia: string,
+    fuente: string,
+    letra: float, // tamaño en la pantalla real
+    ancho: float, // medidas de la pantalla real
+    alto: float,
+    fondo: string, // "color", "imagen" o "video"
+    color_fondo: color,
+    color_texto: color,
+    opacidad: float,
+    imagen: image,
+    aspecto: string,
+    margen_izquierdo: float,
+    margen_derecho: float,
+    margen_superior: float,
+    margen_inferior: float,
+}
+
+component Lienzo inherits Rectangle {
+    in property <ContenidoPrevia> c;
+    in property <image> video;
+    // Un píxel de la pantalla real medido en esta copia.
+    property <length> u: root.width / max(1, root.c.ancho);
+
+    clip: true;
+    background: root.c.color_fondo;
+
+    if (root.c.fondo == "imagen") : Image {
+        property <bool> entre-margenes: root.c.aspecto == "estirar";
+        x: self.entre-margenes ? root.c.margen_izquierdo * root.u : 0px;
+        y: self.entre-margenes ? root.c.margen_superior * root.u : 0px;
+        width: self.entre-margenes ? max(0px, parent.width - (root.c.margen_izquierdo + root.c.margen_derecho) * root.u) : parent.width;
+        height: self.entre-margenes ? max(0px, parent.height - (root.c.margen_superior + root.c.margen_inferior) * root.u) : parent.height;
+        source: root.c.imagen;
+        image-fit: root.c.aspecto == "rellenar" ? cover : (root.c.aspecto == "estirar" ? fill : contain);
+    }
+    if (root.c.fondo == "video") : Image {
+        width: 100%; height: 100%;
+        source: root.video;
+        image-fit: cover;
+    }
+    Rectangle { background: rgba(0, 0, 0, root.c.opacidad); }
+
+    // Mismas medidas que la ventana de proyección (projector_ui.slint), a escala.
+    Rectangle {
+        property <length> alto-referencia: root.c.referencia == "" ? 0px : clamp(self.height * 0.08, 55 * root.u, 100 * root.u);
+        x: (root.c.margen_izquierdo + 4) * root.u;
+        y: (root.c.margen_superior + 3) * root.u;
+        width: max(1px, parent.width - (root.c.margen_izquierdo + root.c.margen_derecho + 8) * root.u);
+        height: max(1px, parent.height - (root.c.margen_superior + root.c.margen_inferior + 6) * root.u);
+        Text {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height - parent.alto-referencia;
+            text: root.c.texto;
+            color: root.c.color_texto;
+            font-family: root.c.fuente;
+            font-size: root.c.letra * root.u;
+            font-weight: (root.c.fuente == "Outfit" || root.c.fuente == "Rubik") ? 800 : 900;
+            wrap: word-wrap;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        if (root.c.referencia != "") : Text {
+            x: 0px; y: parent.height - parent.alto-referencia;
+            width: parent.width - 20 * root.u; height: parent.alto-referencia;
+            text: root.c.referencia;
+            color: root.c.color_texto;
+            font-family: root.c.fuente;
+            font-size: 75 * root.u;
+            font-weight: 800; font-italic: true;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+    }
+
+    Rectangle { x: 0px; width: root.c.margen_izquierdo * root.u; background: black; }
+    Rectangle { x: parent.width - self.width; width: root.c.margen_derecho * root.u; background: black; }
+    Rectangle { y: 0px; height: root.c.margen_superior * root.u; background: black; }
+    Rectangle { y: parent.height - self.height; height: root.c.margen_inferior * root.u; background: black; }
+}
+
+component BotonPrevia inherits Rectangle {
+    in property <string> text;
+    in property <color> resalte: Theme.accent;
+    callback clicked;
+    width: 48px; height: 18px; border-radius: 4px;
+    background: toque.has-hover ? Theme.bg_card_hover : transparent;
+    toque := TouchArea { clicked => { root.clicked(); } }
+    Text {
+        text: root.text;
+        color: toque.has-hover ? root.resalte : Theme.text_secondary;
+        font-size: 10px; font-weight: Theme.font_weight_body;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+export component PanelPrevia inherits Rectangle {
+    in property <ContenidoPrevia> contenido;
+    in property <image> video;
+    in property <bool> flotante;
+    out property <length> alto-cabecera: 24px;
+    callback cambiar-anclaje;
+    callback cerrar;
+    // Arrastre de la cabecera, solo cuando está flotante.
+    callback mover(length, length);
+    callback soltado;
+
+    property <color> marco: root.contenido.estado == "vivo" ? Theme.danger_fill
+        : (root.contenido.estado == "previa" ? Theme.accent_fill : Theme.border_subtle);
+
+    background: Theme.surface_sidebar;
+
+    Rectangle {
+        y: 0px; height: root.alto-cabecera;
+        background: Theme.surface_topbar;
+        arrastre := TouchArea {
+            enabled: root.flotante;
+            mouse-cursor: root.flotante ? move : default;
+            moved => { root.mover(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); }
+            pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.soltado(); } }
+        }
+        HorizontalLayout {
+            padding-left: 12px; padding-right: 6px; padding-top: 3px; padding-bottom: 3px; spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.marco; }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.contenido.estado == "vivo" ? "EN VIVO" : (root.contenido.estado == "previa" ? "PREVIA" : "PREVISUALIZACIÓN");
+                color: root.contenido.estado == "vivo" ? Theme.danger : (root.contenido.estado == "previa" ? Theme.accent : Theme.text_muted);
+                font-size: 11px; font-weight: Theme.font_weight_heading; letter-spacing: 0.6px;
+                vertical-alignment: center; overflow: elide;
+            }
+            BotonPrevia { text: root.flotante ? "Anclar" : "Soltar"; clicked => { root.cambiar-anclaje(); } }
+            BotonPrevia { text: "Cerrar"; resalte: Theme.danger; clicked => { root.cerrar(); } }
+        }
+    }
+
+    // La pantalla, con sus proporciones reales, centrada en el espacio que haya.
+    Rectangle {
+        y: root.alto-cabecera; height: parent.height - self.y;
+        property <float> proporcion: root.contenido.ancho > 0 && root.contenido.alto > 0 ? root.contenido.ancho / root.contenido.alto : 16 / 9;
+        property <length> ancho-util: max(1px, min(self.width - 12px, (self.height - 10px) * self.proporcion));
+        marco-pantalla := Rectangle {
+            width: parent.ancho-util + 4px;
+            height: parent.ancho-util / parent.proporcion + 4px;
+            border-width: 2px; border-color: root.marco;
+            background: Theme.bg_preview;
+            if (root.contenido.estado != "") : Lienzo {
+                x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+                c: root.contenido; video: root.video;
+            }
+            if (root.contenido.estado == "") : Text {
+                x: 10px; width: parent.width - 20px; height: 100%;
+                text: "Pulsa Preview en un canto o versículo";
+                color: Theme.media_text; opacity: 0.6; font-size: 11px;
+                wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+    }
+}

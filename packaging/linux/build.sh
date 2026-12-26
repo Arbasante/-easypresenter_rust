@@ -18,6 +18,9 @@ case "$format" in
         rpm -qpl dist/*.rpm
         ;;
     appimage)
+        # WebKitGTK looks for its helper processes in fixed system paths, so it cannot
+        # be bundled here. Without this program ReadyShow plays links in the browser.
+        rm -f package-root/usr/bin/readyshow-video
         mkdir -p appimage-tools
         curl --fail --location --retry 3 \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
@@ -49,6 +52,9 @@ case "$format" in
             ldd /app/bin/ReadyShow > /tmp/readyshow-ldd
             cat /tmp/readyshow-ldd
             ! grep -q "not found" /tmp/readyshow-ldd
+            ldd /app/bin/readyshow-video > /tmp/video-ldd
+            cat /tmp/video-ldd
+            ! grep -q "not found" /tmp/video-ldd
             ldd /app/share/readyshow/libpdfium.so > /tmp/pdfium-ldd
             cat /tmp/pdfium-ldd
             ! grep -q "not found" /tmp/pdfium-ldd

@@ -2,6 +2,7 @@
 mod bible_seed;
 mod data_paths;
 mod easyworship;
+mod fuentes;
 mod imagen_web;
 mod libreoffice;
 mod media_path;
@@ -114,7 +115,8 @@ struct ConfigApp {
     #[serde(default = "default_font")]
     proyeccion_font_family: String,
 
-    #[serde(default)]
+    // Las opciones de IA están retiradas; se conserva la clave que alguien ya hubiera guardado.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     gemini_api_key: String,
 
     // Pantalla pequeña de previsualización
@@ -140,8 +142,11 @@ fn config_path(user_data_dir: &std::path::Path) -> std::path::PathBuf {
 
 fn cargar_config(user_data_dir: &std::path::Path) -> ConfigApp {
     let path = config_path(user_data_dir);
-    if let Ok(data) = std::fs::read_to_string(&path) {
-        serde_json::from_str(&data).unwrap_or_default()
+    if let Some(cfg) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|data| serde_json::from_str(&data).ok())
+    {
+        cfg
     } else {
         let mut cfg = ConfigApp::default();
         cfg.biblias_bg_type = "negro".to_string();
@@ -219,6 +224,43 @@ fn dejar_estrofa(ui: &AppWindow) {
 fn dejar_pdf(ui: &AppWindow) {
     ui.set_pdf_en_vivo(-1);
     ui.set_active_pdf_page(-1);
+    ui.set_media_en_vivo(-1);
+    ui.set_video_en_vivo(-1);
+}
+
+/// Índice que queda en una lista tras quitar un elemento.
+fn indice_tras_quitar(actual: i32, quitado: i32) -> i32 {
+    match actual.cmp(&quitado) {
+        std::cmp::Ordering::Less => actual,
+        std::cmp::Ordering::Equal => -1,
+        std::cmp::Ordering::Greater => actual - 1,
+    }
+}
+
+/// Mantiene la imagen o el video que se muestra al abrir LIVE cuando cambia su lista.
+fn ajustar_predeterminado(ui: &AppWindow, tipo: &str, quitado: i32) {
+    if ui.get_default_bg_type() == tipo {
+        let indice = indice_tras_quitar(ui.get_default_bg_idx(), quitado);
+        ui.set_default_bg_idx(indice);
+        if indice < 0 {
+            ui.set_default_bg_type(SharedString::default());
+        }
+    }
+}
+
+fn elementos_pdf(pdfs: &[PdfData]) -> ModelRc<PdfItem> {
+    let elementos: Vec<PdfItem> = pdfs
+        .iter()
+        .enumerate()
+        .map(|(i, pdf)| PdfItem {
+            id: i as i32,
+            nombre: SharedString::from(&pdf.name),
+            miniatura: slint::Image::load_from_path(std::path::Path::new(&pdf.thumb_path))
+                .unwrap_or_default(),
+            total_paginas: pdf.pages.len() as i32,
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(elementos)))
 }
 
 /// Atajos de la lista de favoritos a la última página proyectada de cada PDF.
@@ -286,7 +328,6 @@ fn guardar_config(user_data_dir: &std::path::Path, cfg: &ConfigApp) {
     }
 }
 
-// ── Decodificador Base64 e Integración con Gemini Imagen ─────────────────────
 fn decode_base64_data(s: &str) -> std::result::Result<Vec<u8>, String> {
     let mut clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     while clean.last() == Some(&b'=') {
@@ -333,107 +374,6 @@ fn decode_base64_data(s: &str) -> std::result::Result<Vec<u8>, String> {
         }
     }
     Ok(out)
-}
-
-fn llamar_gemini_imagen_api(api_key: &str, prompt: &str) -> std::result::Result<Vec<u8>, String> {
-    let key = api_key.trim();
-    if key.is_empty() {
-        return Err(
-            "API Key de Gemini no configurada. Ve a Configuración > Configuración IA.".to_string(),
-        );
-    }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .build()
-        .map_err(|e| format!("Error inicializando cliente HTTP: {}", e))?;
-
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key={}",
-        key
-    );
-
-    let payload = serde_json::json!({
-        "instances": [
-            {
-                "prompt": prompt
-            }
-        ],
-        "parameters": {
-            "sampleCount": 1,
-            "aspectRatio": "16:9",
-            "outputMimeType": "image/jpeg"
-        }
-    });
-
-    let resp = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .body(payload.to_string())
-        .send()
-        .map_err(|e| format!("Error al conectar con Google Gemini: {}", e))?;
-
-    let status = resp.status();
-    let text = resp
-        .text()
-        .map_err(|e| format!("Error leyendo respuesta de Gemini: {}", e))?;
-
-    if !status.is_success() {
-        if let Ok(json_err) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(msg) = json_err
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str())
-            {
-                return Err(format!("Gemini API: {}", msg));
-            }
-        }
-        return Err(format!("Error de Gemini API (código {})", status.as_u16()));
-    }
-
-    let json_resp: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("Error procesando respuesta JSON de Gemini: {}", e))?;
-
-    if let Some(predictions) = json_resp.get("predictions").and_then(|p| p.as_array()) {
-        if let Some(pred) = predictions.first() {
-            if let Some(b64) = pred.get("bytesBase64Encoded").and_then(|b| b.as_str()) {
-                return decode_base64_data(b64);
-            }
-            if let Some(b64) = pred.get("b64").and_then(|b| b.as_str()) {
-                return decode_base64_data(b64);
-            }
-            if let Some(url_img) = pred.get("url").and_then(|u| u.as_str()) {
-                let img_resp = client
-                    .get(url_img)
-                    .send()
-                    .map_err(|e| format!("Error descargando imagen: {}", e))?;
-                return img_resp
-                    .bytes()
-                    .map(|b| b.to_vec())
-                    .map_err(|e| format!("Error procesando bytes de imagen: {}", e));
-            }
-        }
-    }
-
-    if let Some(candidates) = json_resp.get("candidates").and_then(|c| c.as_array()) {
-        if let Some(cand) = candidates.first() {
-            if let Some(parts) = cand
-                .get("content")
-                .and_then(|c| c.get("parts"))
-                .and_then(|p| p.as_array())
-            {
-                for part in parts {
-                    if let Some(inline) = part.get("inlineData") {
-                        if let Some(data) = inline.get("data").and_then(|d| d.as_str()) {
-                            return decode_base64_data(data);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Err("Gemini completó la solicitud pero no devolvió datos de imagen legibles.".to_string())
 }
 
 use pdfium_render::prelude::*;
@@ -826,30 +766,6 @@ fn versiculo_a_ui_fav(
 // ---------------------------------------------------------------------------
 // OPT-7: Caché de imágenes global para evitar releer disco (lento en E1-6015)
 // ---------------------------------------------------------------------------
-fn load_image_cached(
-    cache: &Arc<Mutex<memory_policy::ImageCache>>,
-    path: &str,
-) -> Option<slint::Image> {
-    {
-        let mut lock = cache.lock().unwrap();
-        if let Some(img) = lock.get(path) {
-            return Some(img.clone());
-        }
-    }
-    let tam = resolucion_miniatura();
-    let thumb = image::open(path).ok()?.thumbnail(tam, tam).into_rgba8();
-    let (w, h) = (thumb.width(), thumb.height());
-    let mut pixel_buffer = SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
-    pixel_buffer
-        .make_mut_bytes()
-        .copy_from_slice(thumb.as_raw());
-    let img = slint::Image::from_rgba8(pixel_buffer);
-
-    let mut lock = cache.lock().unwrap();
-    lock.insert(path.to_string(), img.clone());
-    Some(img)
-}
-
 fn load_image_fondo_cached(
     cache: &Arc<Mutex<memory_policy::ImageCache>>,
     path: &str,
@@ -1505,6 +1421,16 @@ impl AppState {
         .unwrap()
         .filter_map(Result::ok)
         .collect()
+    }
+
+    /// Rutas de una galería de fondos: "biblias-img", "cantos-vid"...
+    fn galeria_mut(&mut self, tipo: &str) -> &mut Vec<String> {
+        match tipo {
+            "biblias-img" => &mut self.biblias_image_paths,
+            "biblias-vid" => &mut self.biblias_video_paths,
+            "cantos-vid" => &mut self.cantos_video_paths,
+            _ => &mut self.cantos_image_paths,
+        }
     }
 
     /// Ignora tildes y mayúsculas, algo que LIKE de SQLite no hace fuera de ASCII.
@@ -2329,6 +2255,8 @@ fn queue_video_frame(
 }
 
 struct NativeVideoPlayer {
+    /// Archivo en reproducción; vacío si está detenido.
+    ruta: String,
     pipeline: Option<gst::Element>,
     bus_thread: Option<thread::JoinHandle<()>>,
     preview_capsfilter: Option<gst::Element>,
@@ -2339,6 +2267,7 @@ struct NativeVideoPlayer {
 impl NativeVideoPlayer {
     fn new() -> Self {
         Self {
+            ruta: String::new(),
             pipeline: None,
             bus_thread: None,
             preview_capsfilter: None,
@@ -2355,6 +2284,7 @@ impl NativeVideoPlayer {
         es_biblioteca: bool,
     ) {
         self.detener();
+        self.ruta = ruta.to_string();
         self.pausado_por_usuario.store(false, Ordering::Release);
         self.generacion.fetch_add(1, Ordering::AcqRel);
         let mi_generacion = self.generacion.load(Ordering::Acquire);
@@ -2528,6 +2458,7 @@ impl NativeVideoPlayer {
         // anterior, para que no reaccione a mensajes tardíos del pipeline
         // viejo (causa raíz de los 3 bugs reportados).
         self.generacion.fetch_add(1, Ordering::AcqRel);
+        self.ruta.clear();
         self.preview_capsfilter = None;
         let pipeline = self.pipeline.take();
         if let Some(pipeline) = &pipeline {
@@ -2805,12 +2736,86 @@ fn limpiar_texto_proyeccion(p: &ProjectorWindow) {
     p.set_referencia(SharedString::from(""));
 }
 
+/// Selección que queda en la galería de fondos tras quitar un elemento.
+fn seleccion_tras_quitar(actual: i32, quitado: i32, restantes: usize) -> i32 {
+    if restantes == 0 {
+        -1
+    } else if actual == quitado {
+        quitado.min(restantes as i32 - 1)
+    } else {
+        indice_tras_quitar(actual, quitado)
+    }
+}
+
+fn poner_tipo_fondo(ui: &AppWindow, biblia: bool, tipo: &str) {
+    if biblia {
+        ui.set_biblias_bg_type(tipo.into());
+    } else {
+        ui.set_cantos_bg_type(tipo.into());
+    }
+}
+
+fn poner_imagen_fondo(ui: &AppWindow, biblia: bool, idx: i32, imagen: Option<slint::Image>) {
+    let hay = imagen.is_some();
+    let imagen = imagen.unwrap_or_default();
+    if biblia {
+        ui.set_biblias_selected_img(idx);
+        ui.set_biblias_bg_image(imagen);
+        ui.set_biblias_has_image(hay);
+    } else {
+        ui.set_cantos_selected_img(idx);
+        ui.set_cantos_bg_image(imagen);
+        ui.set_cantos_has_image(hay);
+    }
+}
+
+fn poner_video_fondo(ui: &AppWindow, biblia: bool, idx: i32, ruta: &str) {
+    if biblia {
+        ui.set_biblias_selected_vid(idx);
+        ui.set_biblias_video_path(ruta.into());
+    } else {
+        ui.set_cantos_selected_vid(idx);
+        ui.set_cantos_video_path(ruta.into());
+    }
+}
+
+/// Rellena la galería. Un archivo que falta conserva su lugar: si se omitiera, cada
+/// miniatura siguiente elegiría el fondo de al lado.
+fn mostrar_galeria(
+    ui: &AppWindow,
+    biblia: bool,
+    video: bool,
+    rutas: &[String],
+    cache: &Arc<Mutex<memory_policy::ImageCache>>,
+) {
+    if video {
+        let videos = ModelRc::from(Rc::new(VecModel::from(construir_video_gallery(
+            rutas, cache,
+        ))));
+        if biblia {
+            ui.set_biblias_video_gallery(videos);
+        } else {
+            ui.set_cantos_video_gallery(videos);
+        }
+    } else {
+        let imagenes: Vec<slint::Image> = load_gallery_images(cache, rutas)
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect();
+        let imagenes = ModelRc::from(Rc::new(VecModel::from(imagenes)));
+        if biblia {
+            ui.set_biblias_image_data(imagenes);
+        } else {
+            ui.set_cantos_image_data(imagenes);
+        }
+    }
+}
+
 fn aplicar_estilos(
     ui: &AppWindow,
     p: &ProjectorWindow,
     vp: &Arc<Mutex<NativeVideoPlayer>>,
     modo: &str,
-    forzar_reinicio_video: bool,
 ) {
     let is_biblia = modo == "biblias";
     let bg_type = if is_biblia {
@@ -2837,11 +2842,24 @@ fn aplicar_estilos(
     p.set_fondo_opacity(opacity);
     //p.set_text_font_family(ui.get_proyeccion_font_family());
 
-    if bg_type == "negro" {
-        vp.lock().unwrap().detener();
-        p.set_es_video(false);
+    if bg_type == "video" {
+        let ruta = if is_biblia {
+            ui.get_biblias_video_path()
+        } else {
+            ui.get_cantos_video_path()
+        };
+        let disponible = std::path::Path::new(ruta.as_str()).is_file();
         p.set_bg_color(slint::Color::from_rgb_u8(0, 0, 0));
         p.set_mostrar_imagen(false);
+        // Sin archivo queda negro, no el último fotograma de otro video.
+        p.set_es_video(disponible);
+        let mut vp = vp.lock().unwrap();
+        if !disponible {
+            vp.detener();
+        } else if vp.pipeline.is_none() || vp.ruta != ruta.as_str() {
+            // Cambiar el color, el oscurecido o la estrofa no reinicia el video.
+            vp.reproducir(ruta.as_str(), p.as_weak(), true, false);
+        }
     } else if bg_type == "blanco" {
         vp.lock().unwrap().detener();
         p.set_es_video(false);
@@ -2861,24 +2879,11 @@ fn aplicar_estilos(
         } else {
             p.set_mostrar_imagen(false);
         }
-    } else if bg_type == "video" {
+    } else {
+        vp.lock().unwrap().detener();
+        p.set_es_video(false);
         p.set_bg_color(slint::Color::from_rgb_u8(0, 0, 0));
         p.set_mostrar_imagen(false);
-        p.set_es_video(true);
-        if forzar_reinicio_video {
-            let ruta = if is_biblia {
-                ui.get_biblias_video_path()
-            } else {
-                ui.get_cantos_video_path()
-            };
-            if !ruta.is_empty() {
-                vp.lock()
-                    .unwrap()
-                    .reproducir(ruta.as_str(), p.as_weak(), true, false);
-            } else {
-                vp.lock().unwrap().detener();
-            }
-        }
     }
 }
 
@@ -3472,11 +3477,22 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 cfg.cantos_font_scale
             });
-            let fuente_inicial = if cfg.proyeccion_font_family.is_empty() {
-                "Google Sans".to_string()
-            } else {
-                cfg.proyeccion_font_family.clone()
-            };
+            let fuentes_incluidas: Vec<String> = ui
+                .get_fuentes_disponibles()
+                .iter()
+                .map(|f| f.to_string())
+                .collect();
+            let fuentes_importadas =
+                Rc::new(RefCell::new(fuentes::cargar(&user_data_dir_cfg)));
+            // Si la letra elegida ya no está, se vuelve a la inicial.
+            let fuente_inicial =
+                if fuentes::nombres(&fuentes_incluidas, &fuentes_importadas.borrow())
+                    .contains(&cfg.proyeccion_font_family)
+                {
+                    cfg.proyeccion_font_family.clone()
+                } else {
+                    default_font()
+                };
             ui.set_proyeccion_font_family(SharedString::from(&fuente_inicial));
             proyector.set_text_font_family(SharedString::from(&fuente_inicial));
             medidor_win.set_text_font_family(SharedString::from(&fuente_inicial));
@@ -3502,8 +3518,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             ui.invoke_actualizar_paleta_widgets();
             ui.set_auto_proyectar_inicio(cfg.auto_proyectar_inicio);
             ui.set_libreoffice_listo(libreoffice_disponible());
-            ui.set_gemini_api_key(SharedString::from(&cfg.gemini_api_key));
-            ui.set_temp_gemini_api_key(SharedString::from(&cfg.gemini_api_key));
 
             ui.set_previa_oculta(cfg.previa_oculta);
             ui.set_previa_flotante(cfg.previa_flotante);
@@ -3525,42 +3539,18 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let st = state.lock().unwrap();
 
-                let images_b: Vec<_> = load_gallery_images(&image_cache, &st.biblias_image_paths)
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                let images_c: Vec<_> = load_gallery_images(&image_cache, &st.cantos_image_paths)
-                    .into_iter()
-                    .flatten()
-                    .collect();
-
-                if !images_b.is_empty() {
-                    ui.set_biblias_image_data(ModelRc::from(Rc::new(VecModel::from(images_b))));
-                    ui.set_biblias_selected_img(cfg.biblias_selected_img);
-                    if let Some(img) = load_image_fondo_cached(
-                        &image_cache_fondo,
-                        st.biblias_image_paths
-                            .get(cfg.biblias_selected_img as usize)
-                            .map(|s| s.as_str())
-                            .unwrap_or(""),
-                    ) {
-                        ui.set_biblias_bg_image(img);
-                        ui.set_biblias_has_image(true);
+                for (biblia, rutas, elegida) in [
+                    (true, &st.biblias_image_paths, cfg.biblias_selected_img),
+                    (false, &st.cantos_image_paths, cfg.cantos_selected_img),
+                ] {
+                    if rutas.is_empty() {
+                        continue;
                     }
-                }
-                if !images_c.is_empty() {
-                    ui.set_cantos_image_data(ModelRc::from(Rc::new(VecModel::from(images_c))));
-                    ui.set_cantos_selected_img(cfg.cantos_selected_img);
-                    if let Some(img) = load_image_fondo_cached(
-                        &image_cache_fondo,
-                        st.cantos_image_paths
-                            .get(cfg.cantos_selected_img as usize)
-                            .map(|s| s.as_str())
-                            .unwrap_or(""),
-                    ) {
-                        ui.set_cantos_bg_image(img);
-                        ui.set_cantos_has_image(true);
-                    }
+                    mostrar_galeria(&ui, biblia, false, rutas, &image_cache);
+                    let imagen = rutas
+                        .get(elegida as usize)
+                        .and_then(|ruta| load_image_fondo_cached(&image_cache_fondo, ruta));
+                    poner_imagen_fondo(&ui, biblia, elegida, imagen);
                 }
 
                 if !st.biblias_video_paths.is_empty() {
@@ -3587,6 +3577,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let roles_cfg = Arc::clone(&roles_pantallas);
                 let ui_cfg = ui.as_weak();
                 let udd = user_data_dir_cfg.clone();
+                let clave_ia = cfg.gemini_api_key.clone();
                 move || {
                     let ui = match ui_cfg.upgrade() {
                         Some(u) => u,
@@ -3641,7 +3632,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|(k, v)| (*k, *v))
                             .collect(),
                         auto_proyectar_inicio: ui.get_auto_proyectar_inicio(),
-                        gemini_api_key: ui.get_gemini_api_key().to_string(),
+                        gemini_api_key: clave_ia.clone(),
                         previa_oculta: ui.get_previa_oculta(),
                         previa_flotante: ui.get_previa_flotante(),
                         previa_medidas: Some([
@@ -3682,6 +3673,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let previa = Rc::clone(&previa);
                 let guardar = build_and_save_config.clone();
+                ui.on_guardar_preferencias(build_and_save_config.clone());
                 ui.on_previa_cambiada(move || {
                     guardar();
                     previa.refrescar();
@@ -3751,7 +3743,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         estado.get_cantos_filtrados(&busqueda)
                     };
-                    let mut cantos_slint: Vec<Canto> = cantos_db
+                    let cantos_slint: Vec<Canto> = cantos_db
                         .into_iter()
                         .map(|c| {
                             let is_fav = fav_ids.contains(&c.id);
@@ -3763,14 +3755,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         })
                         .collect();
-                    if cantos_slint.is_empty() {
-                        cantos_slint.push(Canto {
-                            id: 0,
-                            titulo: SharedString::from("Click derecho para agregar canto"),
-                            letra: SharedString::from(""),
-                            favorito: false,
-                        });
-                    }
                     ui.set_cantos(ModelRc::from(Rc::new(VecModel::from(cantos_slint))));
                     let favs = estado.get_all_favoritos();
                     actualizar_favoritos(&ui, favs);
@@ -3803,7 +3787,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 estado.get_cantos_filtrados(&busqueda)
                             };
-                            let mut lista: Vec<Canto> = cantos_db
+                            let lista: Vec<Canto> = cantos_db
                                 .into_iter()
                                 .map(|c| {
                                     let is_fav = fav_ids.contains(&c.id);
@@ -3815,14 +3799,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 })
                                 .collect();
-                            if lista.is_empty() {
-                                lista.push(Canto {
-                                    id: 0,
-                                    titulo: SharedString::from("Click derecho para agregar canto"),
-                                    letra: SharedString::from(""),
-                                    favorito: false,
-                                });
-                            }
                             lista
                         };
                         let _ = slint::invoke_from_event_loop(move || {
@@ -3851,6 +3827,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     *cb_cap.lock().unwrap() = -1;
                     let ui = ui_handle.unwrap();
                     let estado = state_clone.lock().unwrap();
+                    ui.set_canto_abierto(id);
                     ui.set_elemento_seleccionado(SharedString::from(estado.get_canto_titulo(id)));
                     let diapos: Vec<DiapositivaUI> = estado
                         .get_canto_diapositivas(id)
@@ -3897,16 +3874,14 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         );
                         return;
                     }
-                    c_clone(String::new());
+                    // La lista conserva la búsqueda escrita.
+                    c_clone(ui_handle.unwrap().get_buscador_texto().to_string());
                     if id != -1 {
                         let ui = ui_handle.unwrap();
                         let p = p_handle.unwrap();
                         let estado = state_clone2.lock().unwrap();
                         let titulo_guardado = estado.get_canto_titulo(id);
-                        let titulo_en_panel = ui.get_elemento_seleccionado().to_string();
-                        let es_canto_activo = titulo_en_panel == titulo.to_string()
-                            || titulo_en_panel == titulo_guardado;
-                        if es_canto_activo {
+                        if ui.get_canto_abierto() == id {
                             // Solo se toca el proyector si hay un canto en vivo; con una imagen,
                             // video, PDF o versículo en pantalla, el texto quedaría encima.
                             let canto_en_vivo = !bloqueo_gc.load(Ordering::Acquire)
@@ -3962,9 +3937,18 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let state_clone = Arc::clone(&state);
                 let c_clone = cargar_cantos.clone();
+                let ui_handle = ui.as_weak();
                 ui.on_eliminar_canto(move |id| {
                     state_clone.lock().unwrap().delete_canto(id);
-                    c_clone(String::new());
+                    let ui = ui_handle.unwrap();
+                    c_clone(ui.get_buscador_texto().to_string());
+                    if ui.get_canto_abierto() == id {
+                        ui.set_canto_abierto(-1);
+                        ui.set_elemento_seleccionado(SharedString::default());
+                        ui.set_estrofas_actuales(ModelRc::default());
+                        ui.set_active_estrofa_index(-1);
+                        ui.set_preview_estrofa_index(-1);
+                    }
                 });
             }
 
@@ -4060,6 +4044,28 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         pa.store(true, Ordering::Release);
                     })
                     .unwrap();
+                });
+            }
+
+            {
+                let ui_h = ui.as_weak();
+                let p_h = proyector.as_weak();
+                let abierto = Arc::clone(&proyector_abierto);
+                ui.on_cerrar_proyector(move || {
+                    let (ui, p) = (ui_h.unwrap(), p_h.unwrap());
+                    if video_web::activo() {
+                        detener_video_web(&p);
+                        ui.set_is_video_projecting(false);
+                        ui.set_video_en_vivo(-1);
+                    } else if ui.get_is_video_projecting() && ui.get_is_proyector_playing() {
+                        // Sin pantalla no debe seguir sonando; al reabrir se puede continuar.
+                        ui.invoke_toggle_proyector_play();
+                    }
+                    abierto.store(false, Ordering::Release);
+                    if let Err(error) = p.hide() {
+                        eprintln!("No se pudo cerrar la proyección: {error}");
+                    }
+                    ui.set_proyector_abierto(false);
                 });
             }
 
@@ -4183,12 +4189,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         "cantos"
                     };
                     let mut l_modo = last_modo.lock().unwrap();
-                    // Una imagen, un video o un PDF detienen el fondo: hay que volver a iniciarlo.
-                    let forzar_video =
-                        *l_modo != modo_actual || vp.lock().unwrap().pipeline.is_none();
                     *l_modo = modo_actual.to_string();
                     drop(l_modo);
-                    aplicar_estilos(&ui_local, &p, &vp, modo_actual, forzar_video);
+                    aplicar_estilos(&ui_local, &p, &vp, modo_actual);
                     actualizar_overlay_estilos(
                         &ui_local,
                         &state_clone,
@@ -4262,6 +4265,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     *cb_lib.lock().unwrap() = book.id;
                     *cb_cap.lock().unwrap() = cap;
                     let titulo = format!("{} {}", book.nombre, cap);
+                    ui.set_canto_abierto(-1);
                     ui.set_elemento_seleccionado(SharedString::from(&titulo));
                     let state_t = Arc::clone(&state_clone);
                     let ui_t = ui.as_weak();
@@ -4319,6 +4323,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             *cb_lib.lock().unwrap() = libro_id;
                             *cb_cap.lock().unwrap() = capitulo;
                             let titulo = format!("{} {}", nombre_real, capitulo);
+                            ui.set_canto_abierto(-1);
                             ui.set_elemento_seleccionado(SharedString::from(&titulo));
                             ui.set_selected_bible_book(BookInfo {
                                 id: libro_id,
@@ -4390,6 +4395,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             *cb_lib.lock().unwrap() = libro_id;
                             *cb_cap.lock().unwrap() = capitulo;
                             let titulo = format!("{} {}", nombre_real, capitulo);
+                            ui.set_canto_abierto(-1);
                             ui.set_elemento_seleccionado(SharedString::from(&titulo));
                             ui.set_selected_bible_book(BookInfo {
                                 id: libro_id,
@@ -4479,6 +4485,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 format!("Capítulo {}", cap)
                             }
                         };
+                        ui.set_canto_abierto(-1);
                         ui.set_elemento_seleccionado(SharedString::from(&titulo));
                         let fav_refs = state_clone
                             .lock()
@@ -4522,6 +4529,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let ui = ui_h.unwrap();
                     let p = p_h.unwrap();
                     if bloqueo.load(Ordering::Acquire) {
+                        // Hay una imagen, un video o un PDF en vivo: se aplicará al volver al texto.
+                        bsc_estilos();
                         return;
                     }
                     let modo = ui.get_modal_tab();
@@ -4530,7 +4539,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         bsc_estilos(); // igual se guarda para que aplique al proyectar
                         return;
                     }
-                    aplicar_estilos(&ui, &p, &vp, modo.as_str(), true);
+                    aplicar_estilos(&ui, &p, &vp, modo.as_str());
                     actualizar_overlay_estilos(
                         &ui,
                         &state_sync,
@@ -4624,8 +4633,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         let tiene_ref = !referencia.is_empty();
                         let info = *sp.lock().unwrap();
                         let (sw, sh) = area_proyeccion(&p, info);
-                        let modo = ui.get_modal_tab();
-                        let scale = if modo == "biblias" {
+                        let scale = if tiene_ref {
                             ui.get_biblias_font_scale()
                         } else {
                             ui.get_cantos_font_scale()
@@ -4736,124 +4744,51 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let state_gal = Arc::clone(&state);
                 let img_cache = Arc::clone(&image_cache);
                 let img_cache_fondo = Arc::clone(&image_cache_fondo);
-                let bsc_galeria = build_and_save_config.clone();
-                let thumb_tx_gal = thumb_tx.clone(); // ← AQUÍ, afuera
-                let user_data_dir_cfg_gal = user_data_dir_cfg.clone(); // ← AQUÍ, afuera
+                let thumb_tx_gal = thumb_tx.clone();
+                let udd = user_data_dir_cfg.clone();
                 ui.on_agregar_a_galeria(move |tipo| {
                     let ui = ui_h.unwrap();
-                    let tipo_str = tipo.to_string();
-                    let es_video = tipo_str.ends_with("-vid");
-                    let dialog = if es_video {
+                    let biblia = tipo.starts_with("biblias");
+                    let video = tipo.ends_with("-vid");
+                    let dialogo = if video {
                         rfd::FileDialog::new()
                             .add_filter("Videos", &["mp4", "mov", "mkv", "webm"])
-                            .pick_file()
                     } else {
                         rfd::FileDialog::new()
                             .add_filter("Imágenes", &["png", "jpg", "jpeg", "webp"])
-                            .pick_file()
                     };
-                    if let Some(path) = dialog {
-                        let path_str = path.to_string_lossy().to_string();
+                    let Some(ruta) = dialogo.pick_file() else {
+                        return;
+                    };
+                    let ruta = ruta.to_string_lossy().to_string();
+                    if !video && load_image_fondo_cached(&img_cache_fondo, &ruta).is_none() {
+                        mostrar_aviso(&ui_h, "No se pudo abrir esa imagen");
+                        return;
+                    }
+                    // El candado se suelta antes de aplicar: guardar la configuración lo necesita.
+                    let (idx, rutas) = {
                         let mut estado = state_gal.lock().unwrap();
-                        if tipo_str == "biblias-img" {
-                            if let Some(img_fondo) =
-                                load_image_fondo_cached(&img_cache_fondo, &path_str)
+                        let galeria = estado.galeria_mut(&tipo);
+                        let idx = galeria.iter().position(|r| *r == ruta).unwrap_or_else(|| {
+                            galeria.push(ruta.clone());
+                            galeria.len() - 1
+                        });
+                        (idx as i32, galeria.clone())
+                    };
+                    mostrar_galeria(&ui, biblia, video, &rutas, &img_cache);
+                    ui.invoke_seleccionar_galeria_item(tipo, idx);
+                    if video {
+                        let tx = thumb_tx_gal.clone();
+                        let udd = udd.clone();
+                        thread::spawn(move || {
+                            if let Some(miniatura) =
+                                obtener_o_crear_miniatura_video(&ruta, &udd, 160)
                             {
-                                estado.biblias_image_paths.push(path_str.clone());
-                                let idx = estado.biblias_image_paths.len() as i32 - 1;
-                                let paths_copia: Vec<String> = estado.biblias_image_paths.clone();
-                                drop(estado);
-                                let images: Vec<slint::Image> = paths_copia
-                                    .iter()
-                                    .filter_map(|p| load_image_cached(&img_cache, p))
-                                    .collect();
-                                ui.set_biblias_image_data(ModelRc::from(Rc::new(VecModel::from(
-                                    images,
-                                ))));
-                                ui.set_biblias_selected_img(idx);
-                                ui.set_biblias_bg_image(img_fondo);
-                                ui.set_biblias_has_image(true);
-                                ui.set_biblias_bg_type(SharedString::from("imagen"));
-                                ui.invoke_sync_estilos();
-                                bsc_galeria();
+                                let rgba = miniatura.to_rgba8();
+                                let (w, h) = (rgba.width(), rgba.height());
+                                let _ = tx.send((ruta, w, h, rgba.into_raw()));
                             }
-                        } else if tipo_str == "cantos-img" {
-                            if let Some(img_fondo) =
-                                load_image_fondo_cached(&img_cache_fondo, &path_str)
-                            {
-                                estado.cantos_image_paths.push(path_str.clone());
-                                let idx = estado.cantos_image_paths.len() as i32 - 1;
-                                let paths_copia: Vec<String> = estado.cantos_image_paths.clone();
-                                drop(estado);
-                                let images: Vec<slint::Image> = paths_copia
-                                    .iter()
-                                    .filter_map(|p| load_image_cached(&img_cache, p))
-                                    .collect();
-                                ui.set_cantos_image_data(ModelRc::from(Rc::new(VecModel::from(
-                                    images,
-                                ))));
-                                ui.set_cantos_selected_img(idx);
-                                ui.set_cantos_bg_image(img_fondo);
-                                ui.set_cantos_has_image(true);
-                                ui.set_cantos_bg_type(SharedString::from("imagen"));
-                                ui.invoke_sync_estilos();
-                                bsc_galeria();
-                            }
-                        } else if tipo_str == "biblias-vid" {
-                            estado.biblias_video_paths.push(path_str.clone());
-                            let idx = estado.biblias_video_paths.len() as i32 - 1;
-                            let paths_copia = estado.biblias_video_paths.clone();
-                            drop(estado);
-                            ui.set_biblias_video_gallery(ModelRc::from(Rc::new(VecModel::from(
-                                construir_video_gallery(&paths_copia, &img_cache),
-                            ))));
-                            ui.set_biblias_selected_vid(idx);
-                            ui.set_biblias_video_path(SharedString::from(&path_str));
-                            ui.set_biblias_bg_type(SharedString::from("video"));
-                            ui.invoke_sync_estilos();
-                            bsc_galeria();
-
-                            let tx_g = thumb_tx_gal.clone();
-                            let udd_g = user_data_dir_cfg_gal.clone();
-                            let path_g = path_str.clone();
-                            thread::spawn(move || {
-                                if let Some(dynimg) =
-                                    obtener_o_crear_miniatura_video(&path_g, &udd_g, 160)
-                                {
-                                    let rgba = dynimg.to_rgba8();
-                                    let (w, h) = (rgba.width(), rgba.height());
-                                    let raw = rgba.into_raw();
-                                    let _ = tx_g.send((path_g, w, h, raw));
-                                }
-                            });
-                        } else if tipo_str == "cantos-vid" {
-                            estado.cantos_video_paths.push(path_str.clone());
-                            let idx = estado.cantos_video_paths.len() as i32 - 1;
-                            let paths_copia = estado.cantos_video_paths.clone();
-                            drop(estado);
-                            ui.set_cantos_video_gallery(ModelRc::from(Rc::new(VecModel::from(
-                                construir_video_gallery(&paths_copia, &img_cache),
-                            ))));
-                            ui.set_cantos_selected_vid(idx);
-                            ui.set_cantos_video_path(SharedString::from(&path_str));
-                            ui.set_cantos_bg_type(SharedString::from("video"));
-                            ui.invoke_sync_estilos();
-                            bsc_galeria();
-
-                            let tx_g = thumb_tx_gal.clone();
-                            let udd_g = user_data_dir_cfg_gal.clone();
-                            let path_g = path_str.clone();
-                            thread::spawn(move || {
-                                if let Some(dynimg) =
-                                    obtener_o_crear_miniatura_video(&path_g, &udd_g, 160)
-                                {
-                                    let rgba = dynimg.to_rgba8();
-                                    let (w, h) = (rgba.width(), rgba.height());
-                                    let raw = rgba.into_raw();
-                                    let _ = tx_g.send((path_g, w, h, raw));
-                                }
-                            });
-                        }
+                        });
                     }
                 });
             }
@@ -4861,90 +4796,82 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let ui_h = ui.as_weak();
                 let state_sel = Arc::clone(&state);
-                let _img_cache = Arc::clone(&image_cache); // unused but keeping binding to avoid cascading changes if it's used further down. Wait, I can just remove it or prefix with _
                 let img_cache_fondo = Arc::clone(&image_cache_fondo);
                 ui.on_seleccionar_galeria_item(move |tipo, idx| {
                     let ui = ui_h.unwrap();
-                    let tipo_str = tipo.to_string();
-                    let idx_u = idx as usize;
-
-                    // Extraemos solo lo necesario y soltamos el candado de `state`
-                    // ANTES de llamar a invoke_sync_estilos, que internamente
-                    // vuelve a intentar tomar ese mismo candado (bsc_estilos).
-                    enum Accion {
-                        ImgBiblias(String),
-                        ImgCantos(String),
-                        VidBiblias(String),
-                        VidCantos(String),
-                        Nada,
+                    let biblia = tipo.starts_with("biblias");
+                    let ruta = state_sel
+                        .lock()
+                        .unwrap()
+                        .galeria_mut(&tipo)
+                        .get(idx as usize)
+                        .cloned();
+                    let Some(ruta) = ruta else { return };
+                    if tipo.ends_with("-vid") {
+                        if !archivo_existe(&ruta) {
+                            mostrar_aviso(&ui_h, "Ese video ya no está en su carpeta");
+                            return;
+                        }
+                        poner_video_fondo(&ui, biblia, idx, &ruta);
+                        poner_tipo_fondo(&ui, biblia, "video");
+                    } else {
+                        let imagen = load_image_fondo_cached(&img_cache_fondo, &ruta);
+                        if imagen.is_none() {
+                            mostrar_aviso(&ui_h, "Esa imagen ya no está en su carpeta");
+                            return;
+                        }
+                        poner_imagen_fondo(&ui, biblia, idx, imagen);
+                        poner_tipo_fondo(&ui, biblia, "imagen");
                     }
-                    let accion = {
-                        let estado = state_sel.lock().unwrap();
-                        if tipo_str == "biblias-img" {
-                            estado
-                                .biblias_image_paths
-                                .get(idx_u)
-                                .cloned()
-                                .map(Accion::ImgBiblias)
-                                .unwrap_or(Accion::Nada)
-                        } else if tipo_str == "cantos-img" {
-                            estado
-                                .cantos_image_paths
-                                .get(idx_u)
-                                .cloned()
-                                .map(Accion::ImgCantos)
-                                .unwrap_or(Accion::Nada)
-                        } else if tipo_str == "biblias-vid" {
-                            estado
-                                .biblias_video_paths
-                                .get(idx_u)
-                                .cloned()
-                                .map(Accion::VidBiblias)
-                                .unwrap_or(Accion::Nada)
-                        } else if tipo_str == "cantos-vid" {
-                            estado
-                                .cantos_video_paths
-                                .get(idx_u)
-                                .cloned()
-                                .map(Accion::VidCantos)
-                                .unwrap_or(Accion::Nada)
-                        } else {
-                            Accion::Nada
-                        }
-                    }; // 🔓 candado liberado aquí
+                    ui.invoke_sync_estilos();
+                });
+            }
 
-                    match accion {
-                        Accion::ImgBiblias(p) => {
-                            if let Some(img) = load_image_fondo_cached(&img_cache_fondo, &p) {
-                                ui.set_biblias_selected_img(idx);
-                                ui.set_biblias_bg_image(img);
-                                ui.set_biblias_has_image(true);
-                                ui.set_biblias_bg_type(SharedString::from("imagen"));
-                                ui.invoke_sync_estilos();
+            {
+                let ui_h = ui.as_weak();
+                let state_tipo = Arc::clone(&state);
+                ui.on_elegir_tipo_fondo(move |seccion, tipo| {
+                    let ui = ui_h.unwrap();
+                    let biblia = seccion == "biblias";
+                    let galeria = match tipo.as_str() {
+                        "imagen" => format!("{seccion}-img"),
+                        "video" => format!("{seccion}-vid"),
+                        _ => {
+                            // El texto del mismo color que el fondo no se vería.
+                            let color = if biblia {
+                                ui.get_biblias_font_color()
+                            } else {
+                                ui.get_cantos_font_color()
+                            };
+                            let blanco = slint::Color::from_rgb_u8(255, 255, 255);
+                            let negro = slint::Color::from_rgb_u8(0, 0, 0);
+                            let nuevo = match tipo.as_str() {
+                                "blanco" if color == blanco => negro,
+                                "negro" if color == negro => blanco,
+                                _ => color,
+                            };
+                            if biblia {
+                                ui.set_biblias_font_color(nuevo);
+                            } else {
+                                ui.set_cantos_font_color(nuevo);
                             }
-                        }
-                        Accion::ImgCantos(p) => {
-                            if let Some(img) = load_image_fondo_cached(&img_cache_fondo, &p) {
-                                ui.set_cantos_selected_img(idx);
-                                ui.set_cantos_bg_image(img);
-                                ui.set_cantos_has_image(true);
-                                ui.set_cantos_bg_type(SharedString::from("imagen"));
-                                ui.invoke_sync_estilos();
-                            }
-                        }
-                        Accion::VidBiblias(p) => {
-                            ui.set_biblias_selected_vid(idx);
-                            ui.set_biblias_video_path(SharedString::from(p.as_str()));
-                            ui.set_biblias_bg_type(SharedString::from("video"));
+                            poner_tipo_fondo(&ui, biblia, &tipo);
                             ui.invoke_sync_estilos();
+                            return;
                         }
-                        Accion::VidCantos(p) => {
-                            ui.set_cantos_selected_vid(idx);
-                            ui.set_cantos_video_path(SharedString::from(p.as_str()));
-                            ui.set_cantos_bg_type(SharedString::from("video"));
-                            ui.invoke_sync_estilos();
-                        }
-                        Accion::Nada => {}
+                    };
+                    let total = state_tipo.lock().unwrap().galeria_mut(&galeria).len();
+                    let elegido = match (biblia, tipo == "video") {
+                        (true, true) => ui.get_biblias_selected_vid(),
+                        (true, false) => ui.get_biblias_selected_img(),
+                        (false, true) => ui.get_cantos_selected_vid(),
+                        (false, false) => ui.get_cantos_selected_img(),
+                    };
+                    if total == 0 {
+                        ui.invoke_agregar_a_galeria(galeria.into());
+                    } else {
+                        let idx = elegido.clamp(0, total as i32 - 1);
+                        ui.invoke_seleccionar_galeria_item(galeria.into(), idx);
                     }
                 });
             }
@@ -4953,97 +4880,144 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let ui_h = ui.as_weak();
                 let state_del = Arc::clone(&state);
                 let img_cache = Arc::clone(&image_cache);
-                let bsc_del_gal = build_and_save_config.clone();
+                let img_cache_fondo = Arc::clone(&image_cache_fondo);
+                let guardar = build_and_save_config.clone();
                 ui.on_eliminar_galeria_item(move |tipo, idx| {
                     let ui = ui_h.unwrap();
-                    let mut estado = state_del.lock().unwrap();
-                    let tipo_str = tipo.to_string();
-                    let idx_u = idx as usize;
-                    if tipo_str == "biblias-img" && idx_u < estado.biblias_image_paths.len() {
-                        // Invalida del caché la imagen eliminada
-                        let removed = estado.biblias_image_paths.remove(idx_u);
-                        img_cache.lock().unwrap().remove(&removed);
-                        if estado.biblias_image_paths.is_empty() {
-                            drop(estado);
-                            ui.set_biblias_image_data(ModelRc::from(Rc::new(VecModel::<
-                                slint::Image,
-                            >::from(
-                                vec![]
-                            ))));
-                            ui.set_biblias_has_image(false);
-                            ui.set_biblias_bg_type(SharedString::from("negro"));
-                            ui.invoke_sync_estilos();
-                            bsc_del_gal();
-                        } else {
-                            let paths: Vec<slint::Image> = estado
-                                .biblias_image_paths
-                                .iter()
-                                .filter_map(|p| load_image_cached(&img_cache, p))
-                                .collect();
-                            drop(estado);
-                            ui.set_biblias_image_data(ModelRc::from(Rc::new(VecModel::from(
-                                paths,
-                            ))));
-                            ui.set_biblias_selected_img(0);
-                            ui.invoke_seleccionar_galeria_item(
-                                SharedString::from("biblias-img"),
-                                0,
-                            );
-                            bsc_del_gal();
+                    let biblia = tipo.starts_with("biblias");
+                    let video = tipo.ends_with("-vid");
+                    let rutas = {
+                        let mut estado = state_del.lock().unwrap();
+                        let galeria = estado.galeria_mut(&tipo);
+                        if idx < 0 || idx as usize >= galeria.len() {
+                            return;
                         }
-                    } else if tipo_str == "cantos-img" && idx_u < estado.cantos_image_paths.len() {
-                        let removed = estado.cantos_image_paths.remove(idx_u);
-                        img_cache.lock().unwrap().remove(&removed);
-                        if estado.cantos_image_paths.is_empty() {
-                            drop(estado);
-                            ui.set_cantos_image_data(ModelRc::from(Rc::new(VecModel::<
-                                slint::Image,
-                            >::from(
-                                vec![]
-                            ))));
-                            ui.set_cantos_has_image(false);
-                            ui.set_cantos_bg_type(SharedString::from("negro"));
-                            ui.invoke_sync_estilos();
-                            bsc_del_gal();
-                        } else {
-                            let paths: Vec<slint::Image> = estado
-                                .cantos_image_paths
-                                .iter()
-                                .filter_map(|p| load_image_cached(&img_cache, p))
-                                .collect();
-                            drop(estado);
-                            ui.set_cantos_image_data(ModelRc::from(Rc::new(VecModel::from(paths))));
-                            ui.set_cantos_selected_img(0);
-                            ui.invoke_seleccionar_galeria_item(SharedString::from("cantos-img"), 0);
-                            bsc_del_gal();
+                        galeria.remove(idx as usize);
+                        galeria.clone()
+                    };
+                    mostrar_galeria(&ui, biblia, video, &rutas, &img_cache);
+                    let actual = match (biblia, video) {
+                        (true, true) => ui.get_biblias_selected_vid(),
+                        (true, false) => ui.get_biblias_selected_img(),
+                        (false, true) => ui.get_cantos_selected_vid(),
+                        (false, false) => ui.get_cantos_selected_img(),
+                    };
+                    let nuevo = seleccion_tras_quitar(actual, idx, rutas.len());
+                    let ruta = rutas.get(nuevo as usize).map_or("", String::as_str);
+                    if video {
+                        poner_video_fondo(&ui, biblia, nuevo, ruta);
+                    } else {
+                        let imagen = load_image_fondo_cached(&img_cache_fondo, ruta);
+                        poner_imagen_fondo(&ui, biblia, nuevo, imagen);
+                    }
+                    // Quitar un fondo que no se usa no cambia lo que se proyecta.
+                    let en_uso = if biblia {
+                        ui.get_biblias_bg_type()
+                    } else {
+                        ui.get_cantos_bg_type()
+                    };
+                    if actual == idx && en_uso == if video { "video" } else { "imagen" } {
+                        if rutas.is_empty() {
+                            poner_tipo_fondo(&ui, biblia, "negro");
                         }
-                    } else if tipo_str == "biblias-vid" && idx_u < estado.biblias_video_paths.len()
+                        ui.invoke_sync_estilos();
+                    }
+                    guardar();
+                });
+            }
+
+            // ── Tipos de letra del usuario ───────────────────────────────────────────
+            {
+                let mostrar: Rc<dyn Fn()> = Rc::new({
+                    let ui_h = ui.as_weak();
+                    let importadas = Rc::clone(&fuentes_importadas);
+                    move || {
+                        let ui = ui_h.unwrap();
+                        let importadas = importadas.borrow();
+                        let lista = |nombres: Vec<String>| {
+                            let nombres: Vec<SharedString> =
+                                nombres.iter().map(SharedString::from).collect();
+                            ModelRc::from(Rc::new(VecModel::from(nombres)))
+                        };
+                        ui.set_fuentes_disponibles(lista(fuentes::nombres(
+                            &fuentes_incluidas,
+                            &importadas,
+                        )));
+                        ui.set_fuentes_importadas(lista(
+                            fuentes::nombres(&fuentes_incluidas, &importadas)
+                                .split_off(fuentes_incluidas.len()),
+                        ));
+                    }
+                });
+                mostrar();
+
+                let ui_h = ui.as_weak();
+                let importadas = Rc::clone(&fuentes_importadas);
+                let udd = user_data_dir_cfg.clone();
+                let mostrar_imp = Rc::clone(&mostrar);
+                let importar: Rc<dyn Fn(Vec<PathBuf>)> = Rc::new(move |archivos| {
+                    let ui = ui_h.unwrap();
+                    let mut ultima = None;
+                    let mut error = None;
+                    for archivo in archivos {
+                        match fuentes::importar(&archivo, &udd) {
+                            Ok(fuente) => {
+                                ultima = Some(fuente.familia.clone());
+                                let mut importadas = importadas.borrow_mut();
+                                if !importadas.iter().any(|f| f.archivo == fuente.archivo) {
+                                    importadas.push(fuente);
+                                }
+                            }
+                            Err(mensaje) => error = Some(mensaje),
+                        }
+                    }
+                    mostrar_imp();
+                    if let Some(familia) = &ultima {
+                        ui.set_proyeccion_font_family(familia.into());
+                        ui.invoke_cambiar_fuente_proyeccion(familia.into());
+                    }
+                    match (error, ultima) {
+                        (Some(error), _) => mostrar_aviso(&ui_h, &error),
+                        (None, Some(familia)) => {
+                            mostrar_aviso(&ui_h, &format!("Letra «{familia}» agregada"))
+                        }
+                        _ => {}
+                    }
+                });
+                ui.on_importar_fuentes(move || {
+                    if let Some(archivos) = rfd::FileDialog::new()
+                        .set_title("Agregar tipos de letra")
+                        .add_filter("Tipos de letra", fuentes::EXTENSIONES)
+                        .pick_files()
                     {
-                        estado.biblias_video_paths.remove(idx_u);
-                        let paths_copia = estado.biblias_video_paths.clone();
-                        let is_empty = paths_copia.is_empty();
-                        drop(estado);
-                        ui.set_biblias_video_gallery(ModelRc::from(Rc::new(VecModel::from(
-                            construir_video_gallery(&paths_copia, &img_cache),
-                        ))));
-                        if is_empty {
-                            ui.set_biblias_bg_type(SharedString::from("negro"));
-                            ui.invoke_sync_estilos();
+                        importar(archivos);
+                    }
+                });
+
+                let ui_h = ui.as_weak();
+                let importadas = Rc::clone(&fuentes_importadas);
+                ui.on_quitar_fuente(move |familia| {
+                    let ui = ui_h.unwrap();
+                    importadas.borrow_mut().retain(|f| {
+                        if f.familia != familia.as_str() {
+                            return true;
                         }
-                        bsc_del_gal();
-                    } else if tipo_str == "cantos-vid" && idx_u < estado.cantos_video_paths.len() {
-                        estado.cantos_video_paths.remove(idx_u);
-                        let paths_copia = estado.cantos_video_paths.clone();
-                        let is_empty = paths_copia.is_empty();
-                        drop(estado);
-                        ui.set_cantos_video_gallery(ModelRc::from(Rc::new(VecModel::from(
-                            construir_video_gallery(&paths_copia, &img_cache),
-                        ))));
-                        if is_empty {
-                            ui.set_cantos_bg_type(SharedString::from("negro"));
-                            ui.invoke_sync_estilos();
+                        // Si no se puede borrar, sigue en la lista: volvería al reiniciar.
+                        match std::fs::remove_file(&f.archivo) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                                eprintln!("No se pudo quitar la letra: {e}");
+                                mostrar_aviso(&ui_h, "No se pudo quitar ese tipo de letra");
+                                true
+                            }
+                            _ => false,
                         }
-                        bsc_del_gal();
+                    });
+                    mostrar();
+                    let sigue = ui.get_fuentes_disponibles().iter().any(|f| f == familia);
+                    if !sigue && ui.get_proyeccion_font_family() == familia {
+                        let inicial = SharedString::from(default_font());
+                        ui.set_proyeccion_font_family(inicial.clone());
+                        ui.invoke_cambiar_fuente_proyeccion(inicial);
                     }
                 });
             }
@@ -5596,18 +5570,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         let st = state_t.lock().unwrap();
                         let fav_ids = st.get_favoritos_ids_cantos();
                         let cantos_db = st.get_all_cantos();
-                        let mut list: Vec<Canto> = cantos_db.into_iter().map(|c| {
+                        let list: Vec<Canto> = cantos_db.into_iter().map(|c| {
                             let is_fav = fav_ids.contains(&c.id);
                             Canto { id: c.id, titulo: SharedString::from(c.titulo), letra: SharedString::from(""), favorito: is_fav }
                         }).collect();
-                        if list.is_empty() {
-                            list.push(Canto {
-                                id: 0,
-                                titulo: SharedString::from("Click derecho para agregar canto"),
-                                letra: SharedString::from(""),
-                                favorito: false,
-                            });
-                        }
                         let favs = st.get_all_favoritos();
                         (list, favs)
                     } else {
@@ -5750,250 +5716,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 });
             }
-        });
-                }
-
-                // ── Integración de Inteligencia Artificial (Google Gemini) ───────────────
-                {
-                    let ui_h = ui.as_weak();
-                    ui.on_click_boton_ia(move || {
-                        let ui = match ui_h.upgrade() {
-                            Some(u) => u,
-                            None => return,
-                        };
-                        let key = ui.get_gemini_api_key().to_string();
-                        if key.trim().is_empty() {
-                            ui.set_mostrar_modal_aviso_ia(true);
-                        } else {
-                            ui.set_ia_status_msg(SharedString::from(""));
-                            ui.set_ia_es_error(false);
-                            ui.set_mostrar_modal_generar_ia(true);
-                        }
-                    });
-                }
-
-                {
-                    let ui_h = ui.as_weak();
-                    let bsc_ia = build_and_save_config.clone();
-                    ui.on_guardar_gemini_api_key(move |nueva_key| {
-                        let ui = match ui_h.upgrade() {
-                            Some(u) => u,
-                            None => return,
-                        };
-                        let key_str = nueva_key.to_string().trim().to_string();
-                        ui.set_gemini_api_key(SharedString::from(&key_str));
-                        ui.set_temp_gemini_api_key(SharedString::from(&key_str));
-                        bsc_ia();
-                        ui.set_config_ia_es_error(false);
-                        ui.set_config_ia_status_msg(SharedString::from(
-                            "✓ API Key guardada correctamente",
-                        ));
-                    });
-                }
-
-                {
-                    let ui_h = ui.as_weak();
-                    let state_ia = Arc::clone(&state);
-                    let mm_ia = Arc::clone(&multimedia_state);
-                    let img_cache_ia = Arc::clone(&image_cache);
-                    let img_cache_fondo_ia = Arc::clone(&image_cache_fondo);
-                    let bsc_ia = build_and_save_config.clone();
-                    let refresh_mm_ia = refresh_multimedia.clone();
-
-                    ui.on_aplicar_imagen_generada_ia(move |tipo, file_path_str| {
-                        let ui = match ui_h.upgrade() {
-                            Some(u) => u,
-                            None => return,
-                        };
-                        let path_str = file_path_str.to_string();
-                        let tipo_str = tipo.to_string();
-
-                        match tipo_str.as_str() {
-                            "cantos" => {
-                                let mut estado = state_ia.lock().unwrap();
-                                estado.cantos_image_paths.push(path_str.clone());
-                                let idx = estado.cantos_image_paths.len() as i32 - 1;
-                                let paths_copia = estado.cantos_image_paths.clone();
-                                drop(estado);
-
-                                let images: Vec<slint::Image> = paths_copia
-                                    .iter()
-                                    .filter_map(|p| load_image_cached(&img_cache_ia, p))
-                                    .collect();
-                                ui.set_cantos_image_data(ModelRc::from(Rc::new(VecModel::from(
-                                    images,
-                                ))));
-                                ui.set_cantos_selected_img(idx);
-                                if let Some(img_fondo) =
-                                    load_image_fondo_cached(&img_cache_fondo_ia, &path_str)
-                                {
-                                    ui.set_cantos_bg_image(img_fondo);
-                                    ui.set_cantos_has_image(true);
-                                    ui.set_cantos_bg_type(SharedString::from("imagen"));
-                                    ui.invoke_sync_estilos();
-                                }
-                                bsc_ia();
-                                ui.set_ia_generando(false);
-                                ui.set_ia_es_error(false);
-                                ui.set_ia_status_msg(SharedString::from(
-                                    "¡Imagen lista! Fondo aplicado en Cantos.",
-                                ));
-                            }
-                            "biblias" => {
-                                let mut estado = state_ia.lock().unwrap();
-                                estado.biblias_image_paths.push(path_str.clone());
-                                let idx = estado.biblias_image_paths.len() as i32 - 1;
-                                let paths_copia = estado.biblias_image_paths.clone();
-                                drop(estado);
-
-                                let images: Vec<slint::Image> = paths_copia
-                                    .iter()
-                                    .filter_map(|p| load_image_cached(&img_cache_ia, p))
-                                    .collect();
-                                ui.set_biblias_image_data(ModelRc::from(Rc::new(VecModel::from(
-                                    images,
-                                ))));
-                                ui.set_biblias_selected_img(idx);
-                                if let Some(img_fondo) =
-                                    load_image_fondo_cached(&img_cache_fondo_ia, &path_str)
-                                {
-                                    ui.set_biblias_bg_image(img_fondo);
-                                    ui.set_biblias_has_image(true);
-                                    ui.set_biblias_bg_type(SharedString::from("imagen"));
-                                    ui.invoke_sync_estilos();
-                                }
-                                bsc_ia();
-                                ui.set_ia_generando(false);
-                                ui.set_ia_es_error(false);
-                                ui.set_ia_status_msg(SharedString::from(
-                                    "¡Imagen lista! Fondo aplicado en Biblias.",
-                                ));
-                            }
-                            _ => {
-                                let timestamp = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_secs();
-                                let name = format!("IA Informativa {}", timestamp);
-                                mm_ia.write().unwrap().push(MediaData {
-                                    path: path_str,
-                                    name,
-                                    aspecto: "centro".to_string(),
-                                    is_loop: false,
-                                });
-                                refresh_mm_ia();
-                                bsc_ia();
-                                ui.set_active_tab(SharedString::from("imagenes"));
-                                ui.set_scroll_to_y(0.0);
-                                ui.set_ia_generando(false);
-                                ui.set_ia_es_error(false);
-                                ui.set_ia_status_msg(SharedString::from(
-                                    "¡Imagen lista! Añadida a la sección de Imágenes (IMGS).",
-                                ));
-                            }
-                        }
-                    });
-                }
-
-                {
-                    let ui_h = ui.as_weak();
-                    let udd_ia = user_data_dir_cfg.clone();
-
-                    ui.on_generar_imagen_ia(move |tipo, prompt| {
-            let ui = match ui_h.upgrade() { Some(u) => u, None => return };
-            let prompt_str = prompt.to_string().trim().to_string();
-            if prompt_str.is_empty() {
-                ui.set_ia_es_error(true);
-                ui.set_ia_status_msg(SharedString::from("Por favor ingresa una descripción para la imagen."));
-                return;
-            }
-
-            let api_key = ui.get_gemini_api_key().to_string().trim().to_string();
-            if api_key.is_empty() {
-                ui.set_ia_es_error(true);
-                ui.set_ia_status_msg(SharedString::from("No hay API Key configurada. Ve a Configuración > Configuración IA."));
-                return;
-            }
-
-            let tipo_str = tipo.to_string();
-            ui.set_ia_generando(true);
-            ui.set_ia_es_error(false);
-            ui.set_ia_status_msg(SharedString::from("Generando imagen con Google Gemini (Imagen 3)..."));
-
-            let ui_weak = ui.as_weak();
-            let udd_c = udd_ia.clone();
-
-            thread::spawn(move || {
-                let prompt_final = match tipo_str.as_str() {
-                    "cantos" => format!(
-                        "Worship lyric background slide for church presentation, 16:9 widescreen, subtle atmospheric cinematic lighting, dark or clean uncluttered center area for song lyric text overlay, no text, no words, no letters, high quality 4k wallpaper, {}",
-                        prompt_str
-                    ),
-                    "biblias" => format!(
-                        "Church scripture reading background slide, 16:9 widescreen, elegant subtle reverent texture, gentle soft lighting, dark or muted center space optimized for reading white holy bible text, no text, no typography, high quality, {}",
-                        prompt_str
-                    ),
-                    _ => format!(
-                        "Church announcement slide graphic, presentation slide, 16:9 widescreen, clean modern professional composition, vibrant inspiring atmosphere: {}",
-                        prompt_str
-                    ),
-                };
-
-                let res = llamar_gemini_imagen_api(&api_key, &prompt_final);
-                match res {
-                    Ok(bytes) => {
-                        let ia_dir = udd_c.join("fondos_ia");
-                        if let Err(e) = std::fs::create_dir_all(&ia_dir) {
-                            let err_msg = format!("Error creando carpeta de fondos IA: {}", e);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    ui.set_ia_generando(false);
-                                    ui.set_ia_es_error(true);
-                                    ui.set_ia_status_msg(SharedString::from(err_msg));
-                                }
-                            });
-                            return;
-                        }
-
-                        let timestamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-                        let file_name = format!("ia_{}_{}.jpg", tipo_str, timestamp);
-                        let file_path = ia_dir.join(&file_name);
-                        if let Err(e) = std::fs::write(&file_path, &bytes) {
-                            let err_msg = format!("Error guardando archivo de imagen: {}", e);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    ui.set_ia_generando(false);
-                                    ui.set_ia_es_error(true);
-                                    ui.set_ia_status_msg(SharedString::from(err_msg));
-                                }
-                            });
-                            return;
-                        }
-
-                        let file_path_str = file_path.to_string_lossy().to_string();
-                        let tipo_slint = SharedString::from(&tipo_str);
-                        let path_slint = SharedString::from(&file_path_str);
-
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak.upgrade() {
-                                ui.invoke_aplicar_imagen_generada_ia(tipo_slint, path_slint);
-                            }
-                        });
-                    },
-                    Err(e) => {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_ia_generando(false);
-                                ui.set_ia_es_error(true);
-                                ui.set_ia_status_msg(SharedString::from(format!("Error: {}", e)));
-                            }
-                        });
-                    }
-                }
-            });
         });
                 }
 
@@ -6194,18 +5916,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(ui) = ui_fin.upgrade() {
                         ui.set_is_importing_pdf(false);
                         let items = state_fin.read().unwrap();
-                        let slint_items: Vec<PdfItem> = items.iter().enumerate().map(|(i, item)| {
-                            let img = slint::Image::load_from_path(
-                                std::path::Path::new(&item.thumb_path)
-                            ).unwrap_or_default();
-                            PdfItem {
-                                id:            i as i32,
-                                nombre:        SharedString::from(&item.name),
-                                miniatura:     img,
-                                total_paginas: item.pages.len() as i32,
-                            }
-                        }).collect();
-                        ui.set_pdf_items(ModelRc::from(Rc::new(VecModel::from(slint_items))));
+                        ui.set_pdf_items(elementos_pdf(&items));
                     }
                 });
             });
@@ -6299,6 +6010,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     bloqueo.store(true, Ordering::Release);
                     ui.set_is_video_projecting(false);
                     ui.set_active_pdf_page(page_idx);
+                    ui.set_media_en_vivo(-1);
+                    ui.set_video_en_vivo(-1);
                     ui.set_pdf_en_vivo(ui.get_selected_pdf_idx());
                     ui.set_pdf_ultima_pagina(page_idx);
                     {
@@ -6327,7 +6040,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         p.set_mostrar_imagen(true);
                         p.set_fondo_opacity(0.0);
                         dejar_estrofa(&ui);
-                        previa.mostrar_pagina(miniatura);
+                        previa.mostrar_imagen(miniatura, "centro");
 
                         // ── Notificar a OBS ──
                         if ui.get_overlay_solo_texto() {
@@ -6399,7 +6112,29 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
 
-            ui.on_eliminar_pdf(move |_idx| { /* Lógica de borrado local */ });
+            {
+                let ui_h = ui.as_weak();
+                let pdfs = Arc::clone(&pdf_state);
+                ui.on_eliminar_pdf(move |idx| {
+                    let ui = ui_h.unwrap();
+                    let mut pdfs = pdfs.write().unwrap();
+                    if idx < 0 || idx as usize >= pdfs.len() {
+                        return;
+                    }
+                    pdfs.remove(idx as usize);
+                    if ui.get_selected_pdf_idx() == idx {
+                        ui.set_pdf_pages(ModelRc::default());
+                        ui.set_pdf_ultima_pagina(-1);
+                    }
+                    if ui.get_pdf_en_vivo() == idx {
+                        ui.set_active_pdf_page(-1);
+                    }
+                    ui.set_selected_pdf_idx(indice_tras_quitar(ui.get_selected_pdf_idx(), idx));
+                    ui.set_pdf_en_vivo(indice_tras_quitar(ui.get_pdf_en_vivo(), idx));
+                    ui.set_pdf_items(elementos_pdf(&pdfs));
+                    actualizar_atajos_pdf(&ui, &pdfs);
+                });
+            }
 
             {
                 let multi_state = Arc::clone(&multimedia_state);
@@ -6429,6 +6164,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     drop(state);
                     let ui = ui_handle.unwrap();
                     ui.set_selected_media_idx(-1);
+                    ui.set_media_en_vivo(indice_tras_quitar(ui.get_media_en_vivo(), idx));
+                    ajustar_predeterminado(&ui, "imagen", idx);
                     refresh_clone();
                     bsc_del_multi();
                 });
@@ -6537,6 +6274,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&ruta)) {
                         dejar_pdf(&ui_local);
                         dejar_estrofa(&ui_local);
+                        ui_local.set_media_en_vivo(idx);
                         detener_todo_video(&p, &vp, &vp_lib_mm); // ← REEMPLAZA a "vp.lock().unwrap().detener();" y las 2 líneas de biblioteca_video_frame
                         p.set_es_video(false);
                         p.set_bg_color(slint::Color::from_rgb_u8(0, 0, 0));
@@ -6551,7 +6289,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 .unwrap_or_default()
                         };
                         p.set_fondo_imagen_aspecto(slint::SharedString::from(&aspecto));
-                        p.set_fondo_imagen(img);
+                        p.set_fondo_imagen(img.clone());
                         p.set_mostrar_imagen(true);
 
                         let mut e = overlay_mm.lock().unwrap();
@@ -6567,7 +6305,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         e.usar_imagen(&ruta, content_type_desde_extension(&ruta));
                         drop(e);
-                        previa.en_vivo_otra_cosa();
+                        previa.mostrar_imagen(img, &aspecto);
                     }
                 });
             }
@@ -6865,6 +6603,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     drop(state);
                     let ui = ui_handle.unwrap();
                     ui.set_selected_video_idx(-1);
+                    ui.set_video_en_vivo(indice_tras_quitar(ui.get_video_en_vivo(), idx));
+                    ajustar_predeterminado(&ui, "video", idx);
                     prev_del.lock().unwrap().detener();
                     refresh_clone();
                     bsc_del_vid();
@@ -6892,7 +6632,6 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             cargar_imagen_completa(&ruta.to_string_lossy())
                         });
                     ui.set_preview_video_frame(caratula.unwrap_or_default());
-                    ui.set_is_video_projecting(false);
                 });
             }
 
@@ -7014,6 +6753,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         p.set_mostrar_video_biblioteca(true);
                         dejar_pdf(&ui);
                         dejar_estrofa(&ui);
+                        ui.set_video_en_vivo(idx);
                         {
                             // El reproductor del sitio no se puede enviar a OBS.
                             let mut e = overlay_vid.lock().unwrap();
@@ -7084,6 +6824,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     detener_video_web(&p);
                     dejar_pdf(&ui);
                     dejar_estrofa(&ui);
+                    ui.set_video_en_vivo(idx);
                     previa.en_vivo_otra_cosa();
                     p.set_mostrar_video_biblioteca(true);
                     vp_lib
@@ -7161,11 +6902,16 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             // Anti-minimize: 100ms es lo suficientemente rápido para ser imperceptible
             let p_restore = proyector.as_weak();
             let pa_timer = Arc::clone(&proyector_abierto);
+            let ui_live = ui.as_weak();
             let _restore_timer = slint::Timer::default();
             _restore_timer.start(
                 slint::TimerMode::Repeated,
                 std::time::Duration::from_millis(350), // antes 100ms — 3.5x menos wakeups
                 move || {
+                    // También se abre y se cierra desde el control remoto.
+                    if let (Some(ui), Some(p)) = (ui_live.upgrade(), p_restore.upgrade()) {
+                        ui.set_proyector_abierto(p.window().is_visible());
+                    }
                     if pa_timer.load(Ordering::Acquire) {
                         if let Some(p) = p_restore.upgrade() {
                             p.window().set_minimized(false);
@@ -7376,7 +7122,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         let ui_t = ui.as_weak();
                         let fav_titulo = fav.titulo.to_string();
                         thread::spawn(move || {
-                            let (titulo, diapos_db) = {
+                            let (id, titulo, diapos_db) = {
+                                let mut id = id;
                                 let estado = state_t.lock().unwrap();
                                 let mut diapos = estado.get_canto_diapositivas(id);
                                 let mut tit = estado.get_canto_titulo(id);
@@ -7386,6 +7133,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                         [&fav_titulo],
                                         |r| r.get::<_, i32>(0),
                                     ) {
+                                        id = canto_id;
                                         diapos = estado.get_canto_diapositivas(canto_id);
                                         tit = estado.get_canto_titulo(canto_id);
                                     }
@@ -7393,12 +7141,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 if tit.is_empty() && !fav_titulo.is_empty() {
                                     tit = fav_titulo;
                                 }
-                                (tit, diapos)
+                                (id, tit, diapos)
                             };
                             let diapos: Vec<DiapositivaUI> =
                                 diapos_db.iter().map(diapositiva_a_ui).collect();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_t.upgrade() {
+                                    ui.set_canto_abierto(id);
                                     ui.set_elemento_seleccionado(SharedString::from(&titulo));
                                     ui.set_scroll_to_y(0.0);
                                     ui.set_estrofas_actuales(ModelRc::from(Rc::new(
@@ -7427,6 +7176,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                                 *cb_lib.lock().unwrap() = libro_id;
                                 *cb_cap.lock().unwrap() = capitulo;
                                 let titulo = format!("{} {}", nombre_real, capitulo);
+                                ui.set_canto_abierto(-1);
                                 ui.set_elemento_seleccionado(SharedString::from(&titulo));
                                 ui.set_selected_bible_book(BookInfo {
                                     id: libro_id,
@@ -7613,6 +7363,27 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+#[cfg(test)]
+mod pruebas_interfaz {
+    #[test]
+    fn removing_an_item_keeps_pointing_to_the_same_one() {
+        use super::indice_tras_quitar as tras;
+        assert_eq!([tras(-1, 0), tras(1, 3), tras(3, 3), tras(4, 3)], [-1, 1, -1, 3]);
+    }
+
+    #[test]
+    fn removing_a_background_keeps_the_chosen_one() {
+        use super::seleccion_tras_quitar as tras;
+        assert_eq!(tras(0, 2, 2), 0);
+        assert_eq!(tras(2, 0, 2), 1);
+        // Se quitó el elegido: pasa al que ocupa su lugar, o al último.
+        assert_eq!(tras(1, 1, 2), 1);
+        assert_eq!(tras(2, 2, 2), 1);
+        assert_eq!(tras(0, 0, 0), -1);
+        assert_eq!(tras(-1, 0, 2), -1);
+    }
+}
+
 #[cfg(test)]
 mod performance_regression_tests {
     use super::*;

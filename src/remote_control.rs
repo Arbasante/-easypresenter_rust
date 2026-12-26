@@ -524,6 +524,7 @@ impl Context {
                                 ui.set_bible_books(ModelRc::from(Rc::new(VecModel::from(books))));
                                 ui.set_selected_bible_book(selected_book.clone());
                                 ui.invoke_bible_book_selected(selected_book);
+                                ui.set_canto_abierto(-1);
                                 ui.set_elemento_seleccionado(title.into());
                                 let verses = state.get_capitulo(book, chapter);
                                 let favorites = state.get_favoritos_refs_versiculos_actual();

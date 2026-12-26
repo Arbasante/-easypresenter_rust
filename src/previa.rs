@@ -147,7 +147,7 @@ impl VideoFondo {
 enum Contenido {
     Nada,
     Texto { texto: String, referencia: String },
-    Pagina(slint::Image),
+    Imagen { imagen: slint::Image, aspecto: SharedString },
 }
 
 pub struct Previa {
@@ -194,13 +194,17 @@ impl Previa {
         self.refrescar();
     }
 
-    pub fn mostrar_pagina(&self, pagina: slint::Image) {
-        self.contenido.replace(Contenido::Pagina(pagina));
+    /// Página o imagen que se acaba de proyectar.
+    pub fn mostrar_imagen(&self, imagen: slint::Image, aspecto: &str) {
+        self.contenido.replace(Contenido::Imagen {
+            imagen,
+            aspecto: aspecto.into(),
+        });
         self.vivo.set(true);
         self.refrescar();
     }
 
-    /// Se proyecta una imagen o un video: tienen su propia previsualización grande.
+    /// Se proyecta un video: tiene su propia previsualización grande.
     pub fn en_vivo_otra_cosa(&self) {
         if self.vivo.replace(false) {
             self.contenido.replace(Contenido::Nada);
@@ -243,9 +247,9 @@ impl Previa {
         let mut modo = "";
         match &mut *self.contenido.borrow_mut() {
             Contenido::Nada => c.estado = "".into(),
-            Contenido::Pagina(imagen) => {
+            Contenido::Imagen { imagen, aspecto } => {
                 c.fondo = "imagen".into();
-                c.aspecto = "contain".into();
+                c.aspecto = aspecto.clone();
                 c.imagen = imagen.clone();
             }
             Contenido::Texto { texto, referencia } => {

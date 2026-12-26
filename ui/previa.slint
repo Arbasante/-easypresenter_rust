@@ -101,6 +101,9 @@ export component PanelPrevia inherits Rectangle {
     in property <ContenidoPrevia> contenido;
     in property <image> video;
     in property <bool> flotante;
+    in property <bool> proyector-abierto;
+    in property <bool> hay-video-vivo;
+    property <bool> vivo: root.contenido.estado == "vivo" && root.proyector-abierto;
     out property <length> alto-cabecera: 24px;
     callback cambiar-anclaje;
     callback cerrar;
@@ -108,7 +111,7 @@ export component PanelPrevia inherits Rectangle {
     callback mover(length, length);
     callback soltado;
 
-    property <color> marco: root.contenido.estado == "vivo" ? Theme.danger_fill
+    property <color> marco: root.vivo ? Theme.danger_fill
         : (root.contenido.estado == "previa" ? Theme.accent_fill : Theme.border_subtle);
 
     background: Theme.surface_sidebar;
@@ -130,8 +133,8 @@ export component PanelPrevia inherits Rectangle {
             }
             Text {
                 horizontal-stretch: 1;
-                text: root.contenido.estado == "vivo" ? "EN VIVO" : (root.contenido.estado == "previa" ? "PREVIA" : "PREVISUALIZACIÓN");
-                color: root.contenido.estado == "vivo" ? Theme.danger : (root.contenido.estado == "previa" ? Theme.accent : Theme.text_muted);
+                text: root.contenido.estado == "vivo" ? (root.vivo ? "EN VIVO" : "LIVE CERRADO") : (root.contenido.estado == "previa" ? "PREVIA" : "PREVISUALIZACIÓN");
+                color: root.vivo ? Theme.danger : (root.contenido.estado == "previa" ? Theme.accent : Theme.text_muted);
                 font-size: 11px; font-weight: Theme.font_weight_heading; letter-spacing: 0.6px;
                 vertical-alignment: center; overflow: elide;
             }
@@ -156,7 +159,7 @@ export component PanelPrevia inherits Rectangle {
             }
             if (root.contenido.estado == "") : Text {
                 x: 10px; width: parent.width - 20px; height: 100%;
-                text: "Pulsa Preview en un canto o versículo";
+                text: root.hay-video-vivo ? "Hay un video en vivo. Contrólalo en la pestaña Videos." : "Pulsa Preview en un canto o versículo";
                 color: Theme.media_text; opacity: 0.6; font-size: 11px;
                 wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
             }

@@ -1078,7 +1078,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!((id, title, deleted), (1, "Original".into(), 0));
-        assert!(stamp >= before - 1);
+        // En Windows, SQLite lee un reloj que avanza a saltos de hasta 15,6 ms.
+        assert!(stamp >= before - 20);
         assert_eq!(
             conn.query_row("SELECT texto FROM diapositivas WHERE id=1", [], |r| r
                 .get::<_, String>(0))

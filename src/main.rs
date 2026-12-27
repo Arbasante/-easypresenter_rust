@@ -127,6 +127,9 @@ struct ConfigApp {
     /// Alto anclada, x, y y ancho flotante; `None` son los valores iniciales.
     #[serde(default)]
     previa_medidas: Option<[f32; 4]>,
+    /// Ancho de la barra lateral y alto de la biblioteca.
+    #[serde(default)]
+    barra_medidas: Option<[f32; 2]>,
 }
 
 fn default_true() -> bool {
@@ -3527,6 +3530,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_previa_y(y);
                 ui.set_previa_ancho(ancho);
             }
+            if let Some([ancho, alto]) = cfg.barra_medidas {
+                ui.set_barra_ancho(ancho);
+                ui.set_biblioteca_alto(alto);
+            }
 
             ui.set_acerca_version(SharedString::from(env!("CARGO_PKG_VERSION")));
             let accel_texto = match DECODIFICADOR_HW.as_deref() {
@@ -3641,6 +3648,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             ui.get_previa_y(),
                             ui.get_previa_ancho(),
                         ]),
+                        barra_medidas: Some([ui.get_barra_ancho(), ui.get_biblioteca_alto()]),
                     };
                     guardar_config(&udd, &cfg);
                 }
@@ -3674,6 +3682,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 let previa = Rc::clone(&previa);
                 let guardar = build_and_save_config.clone();
                 ui.on_guardar_preferencias(build_and_save_config.clone());
+                ui.on_barra_cambiada(build_and_save_config.clone());
                 ui.on_previa_cambiada(move || {
                     guardar();
                     previa.refrescar();

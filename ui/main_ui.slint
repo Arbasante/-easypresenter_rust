@@ -704,7 +704,22 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     property <string> modo_texto: "cantos";
     // Se actualiza después del reparto del espacio, para no depender de sí misma.
     property <bool> ventana_estrecha: false;
-    changed width => { root.ventana_estrecha = root.width < 1060px; }
+    // Barra lateral: lo que eligió el usuario, limitado para que quepa el resto.
+    in-out property <length> barra_ancho: 320px;
+    in-out property <length> biblioteca_alto: 370px;
+    property <length> ancho-barra: 320px;
+    property <length> alto-biblioteca: 370px;
+    function limitar_barra() {
+        root.ancho-barra = clamp(root.barra_ancho, 300px, clamp(root.width - 540px, 320px, 700px));
+        root.alto-biblioteca = clamp(root.biblioteca_alto, 150px, max(150px, root.height - 156px));
+        root.ventana_estrecha = root.width - root.ancho-barra < 740px;
+    }
+    changed width => { root.limitar_barra(); }
+    changed height => { root.limitar_barra(); }
+    changed barra_ancho => { root.limitar_barra(); }
+    changed biblioteca_alto => { root.limitar_barra(); }
+    property <int> columnas-miniaturas: max(3, floor((root.ancho-barra - 8px) / 125px));
+    callback barra_cambiada(); // Rust guarda el tamaño
     changed active-tab => {
         if (root.active-tab == "cantos" || root.active-tab == "biblias") { root.modo_texto = root.active-tab; }
     }
@@ -793,7 +808,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
             // ║   COLUMNA 1: SIDEBAR UNIFICADO (nav + biblioteca) ║
             // ╚══════════════════════════════════════════════════╝
             Rectangle {
-                width: 320px; background: Theme.surface_sidebar;
+                width: root.ancho-barra; background: Theme.surface_sidebar;
                 border-width: 0px; border-color: Theme.border_subtle;
 
                 VerticalLayout {
@@ -841,7 +856,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
 
                     // ── BIBLIOTECA ──
                     Rectangle {
-                        height: 370px;
+                        height: root.alto-biblioteca; clip: true;
 
                         // ── TAB CANTOS ──
                          VerticalLayout {
@@ -1049,7 +1064,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                             for row in root.chapter-rows : HorizontalLayout {
                                                 spacing: 8px; height: 42px;
                                                 for cap in row.caps : Rectangle {
-                                                    width: 42px; border-radius: Theme.radius_control; border-width: 1px; border-color: Theme.border_subtle;
+                                                    width: max(42px, (root.ancho-barra - 90px) / 5); border-radius: Theme.radius_control; border-width: 1px; border-color: Theme.border_subtle;
                                                     background: touch-cap.has-hover ? Theme.accent_fill : Theme.surface_input;
                                                     touch-cap := TouchArea { 
                                                         clicked => { 
@@ -1094,8 +1109,8 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     GridLayout {
                                         width: parent.width; padding: 8px; spacing: 8px;
                                         for item[idx] in root.multimedia_items : Rectangle {
-                                            row: idx / 3; col: mod(idx, 3);
-                                            width: (media-scroll.visible-width - 32px) / 3;
+                                            row: floor(idx / root.columnas-miniaturas); col: mod(idx, root.columnas-miniaturas);
+                                            width: (media-scroll.visible-width - 8px) / root.columnas-miniaturas - 8px;
                                             height: 76px; border-radius: Theme.radius_control;
                                             background: root.selected_media_idx == idx ? Theme.accent_soft : (touch-media.has-hover ? Theme.bg_card_hover : Theme.surface_card);
                                             border-width: root.selected_media_idx == idx || root.media_en_vivo == idx ? 2px : 0px;
@@ -1164,8 +1179,8 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                     GridLayout {
                                         width: parent.width; padding: 8px; spacing: 8px;
                                         for item[idx] in root.video_items : Rectangle {
-                                            row: idx / 3; col: mod(idx, 3);
-                                            width: (video-scroll.visible-width - 32px) / 3;
+                                            row: floor(idx / root.columnas-miniaturas); col: mod(idx, root.columnas-miniaturas);
+                                            width: (video-scroll.visible-width - 8px) / root.columnas-miniaturas - 8px;
                                             height: 76px; border-radius: Theme.radius_control;
                                             background: root.selected_video_idx == idx ? Theme.accent_soft : (touch-vid.has-hover ? Theme.bg_card_hover : Theme.surface_card);
                                             property <bool> en-vivo: root.is_video_projecting && root.video_en_vivo == idx;
@@ -1446,6 +1461,19 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                 moved => { root.previa_alto = clamp(favoritos.alto-previa - (self.mouse-y - self.pressed-y), 90px, favoritos.maximo-previa); }
                                 pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.previa_cambiada(); } }
                                 Rectangle { y: 2px; height: 2px; background: tirador.has-hover || tirador.pressed ? Theme.accent : transparent; }
+                            }
+                        }
+                        // Borde superior: arrastrar reparte el alto con la lista de arriba.
+                        tirador-alto := TouchArea {
+                            y: -4px; height: 9px;
+                            mouse-cursor: ns-resize;
+                            moved => { root.biblioteca_alto = clamp(root.alto-biblioteca + self.mouse-y - self.pressed-y, 150px, max(150px, root.height - 156px)); }
+                            double-clicked => { root.biblioteca_alto = 370px; root.barra_cambiada(); }
+                            pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.barra_cambiada(); } }
+                            Rectangle { y: 3px; height: 2px; background: tirador-alto.has-hover || tirador-alto.pressed ? Theme.accent : transparent; }
+                            Rectangle {
+                                y: 3px; width: 28px; height: 3px; border-radius: 1.5px;
+                                background: tirador-alto.has-hover || tirador-alto.pressed ? Theme.accent : Theme.text_muted;
                             }
                         }
                     }
@@ -2095,6 +2123,16 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                     }
                 }
             }
+        }
+
+        // Borde derecho de la barra lateral: arrastrar cambia su ancho.
+        tirador-ancho := TouchArea {
+            x: root.ancho-barra - 3px; y: 36px; width: 6px; height: parent.height - 36px;
+            mouse-cursor: ew-resize;
+            moved => { root.barra_ancho = clamp(root.ancho-barra + self.mouse-x - self.pressed-x, 300px, clamp(root.width - 540px, 320px, 700px)); }
+            double-clicked => { root.barra_ancho = 320px; root.barra_cambiada(); }
+            pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.barra_cambiada(); } }
+            Rectangle { x: 2px; width: 2px; background: tirador-ancho.has-hover || tirador-ancho.pressed ? Theme.accent : transparent; }
         }
     }
 

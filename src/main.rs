@@ -130,6 +130,9 @@ struct ConfigApp {
     /// Ancho de la barra lateral y alto de la biblioteca.
     #[serde(default)]
     barra_medidas: Option<[f32; 2]>,
+    /// Lugar del panel de favoritos y su ancho cuando está en su propia columna.
+    #[serde(default)]
+    favoritos_panel: Option<(i32, f32)>,
 }
 
 fn default_true() -> bool {
@@ -3534,6 +3537,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_barra_ancho(ancho);
                 ui.set_biblioteca_alto(alto);
             }
+            if let Some((lugar, ancho)) = cfg.favoritos_panel {
+                ui.set_favoritos_lugar(lugar.clamp(0, 2));
+                ui.set_favoritos_ancho(ancho);
+            }
 
             ui.set_acerca_version(SharedString::from(env!("CARGO_PKG_VERSION")));
             let accel_texto = match DECODIFICADOR_HW.as_deref() {
@@ -3649,6 +3656,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             ui.get_previa_ancho(),
                         ]),
                         barra_medidas: Some([ui.get_barra_ancho(), ui.get_biblioteca_alto()]),
+                        favoritos_panel: Some((
+                            ui.get_favoritos_lugar(),
+                            ui.get_favoritos_ancho(),
+                        )),
                     };
                     guardar_config(&udd, &cfg);
                 }
@@ -6265,6 +6276,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let Some(ruta) = ruta else { return };
 
                     if !archivo_existe(&ruta) {
+                        ajustar_predeterminado(&ui_local, "imagen", idx);
                         multi_state
                             .write()
                             .unwrap()
@@ -6794,6 +6806,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     if !archivo_existe(&ruta) {
+                        ajustar_predeterminado(&ui, "video", idx);
                         vid_state.write().unwrap().retain(|item| item.path != ruta);
 
                         // Reconstruye la lista visible sin depender de refresh_videos
@@ -7317,22 +7330,36 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             );
 
             // ── Auto-proyección en segunda pantalla al iniciar ───────────────────────
-            // Se dispara DESPUÉS de registrar todos los callbacks (incluido
-            // on_abrir_proyector), reutilizando exactamente la misma lógica que usa
-            // el botón LIVE — mismo código, mismo comportamiento en Windows y Linux.
-            if cfg.auto_proyectar_inicio && segunda_pantalla.lock().unwrap().is_some() {
+            // Hace lo mismo que el botón LIVE: abre la pantalla y muestra la imagen o el
+            // video predeterminado. Si el equipo acaba de encender, la segunda pantalla
+            // puede tardar en aparecer; se espera unos segundos.
+            if cfg.auto_proyectar_inicio {
                 let ui_auto = ui.as_weak();
-                let timer_auto = slint::Timer::default();
+                let pantalla = Arc::clone(&segunda_pantalla);
+                let roles = Arc::clone(&roles_pantallas);
+                let timer_auto = Rc::new(slint::Timer::default());
+                let timer = Rc::clone(&timer_auto);
+                let mut intentos = 0;
                 timer_auto.start(
-                    slint::TimerMode::SingleShot,
+                    slint::TimerMode::Repeated,
                     std::time::Duration::from_millis(300),
                     move || {
-                        if let Some(ui) = ui_auto.upgrade() {
-                            ui.invoke_abrir_proyector();
+                        let Some(ui) = ui_auto.upgrade() else { return };
+                        intentos += 1;
+                        if intentos > 1 {
+                            timer.set_interval(std::time::Duration::from_secs(1));
+                        }
+                        if ui.get_proyector_abierto() || intentos > 15 {
+                            timer.stop();
+                            return;
+                        }
+                        actualizar_pantalla_proyeccion(&pantalla, &roles);
+                        if pantalla.lock().unwrap().is_some() {
+                            timer.stop();
+                            ui.invoke_abrir_live();
                         }
                     },
                 );
-                std::mem::forget(timer_auto);
             }
             if ui.get_overlay_auto_inicio() {
                 ui.invoke_abrir_modal_overlay();

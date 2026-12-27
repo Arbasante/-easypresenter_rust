@@ -699,6 +699,15 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     in-out property <bool> mostrar_menu_live: false;
     in-out property <bool> mostrar_atajos: false;
     callback cerrar_proyector();
+    // Abre la proyección con la imagen o el video predeterminado.
+    public function abrir_live() {
+        root.abrir_proyector();
+        if (root.default_bg_type == "imagen" && root.default_bg_idx >= 0 && root.default_bg_idx < root.multimedia_items.length) {
+            root.proyectar_multimedia(root.default_bg_idx);
+        } else if (root.default_bg_type == "video" && root.default_bg_idx >= 0 && root.default_bg_idx < root.video_items.length) {
+            root.proyectar_video(root.default_bg_idx);
+        }
+    }
     callback guardar_preferencias();
     // Última pestaña con texto: volver a ella conserva el canto o capítulo abierto.
     property <string> modo_texto: "cantos";
@@ -709,11 +718,33 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
     in-out property <length> biblioteca_alto: 370px;
     property <length> ancho-barra: 320px;
     property <length> alto-biblioteca: 370px;
-    function limitar_barra() {
-        root.ancho-barra = clamp(root.barra_ancho, 300px, clamp(root.width - 540px, 320px, 700px));
-        root.alto-biblioteca = clamp(root.biblioteca_alto, 150px, max(150px, root.height - 156px));
-        root.ventana_estrecha = root.width - root.ancho-barra < 740px;
+    // Lugar de favoritos y la previsualización anclada:
+    // 0 debajo de la lista, 1 columna al lado de la lista, 2 columna en el extremo derecho.
+    in-out property <int> favoritos_lugar: 0;
+    in-out property <length> favoritos_ancho: 320px;
+    property <int> lugar-favoritos: 0;
+    property <length> ancho-favoritos: 320px;
+    property <bool> cabe-aparte: true; // en una ventana pequeña vuelve a su sitio
+    property <bool> moviendo-favoritos: false;
+    property <length> arrastre-x;
+    property <length> arrastre-y;
+    property <int> zona-destino: root.arrastre-x < root.ancho-barra ? 0 : (root.arrastre-x < (root.ancho-barra + root.width) / 2 ? 1 : 2);
+    pure function x-zona(lugar: int) -> length {
+        return lugar == 0 ? 0px : (lugar == 1 ? root.ancho-barra : root.width - root.ancho-favoritos);
     }
+    function limitar_barra() {
+        root.cabe-aparte = root.width >= 1040px;
+        root.lugar-favoritos = root.cabe-aparte ? root.favoritos_lugar : 0;
+        root.ancho-barra = clamp(root.barra_ancho, 300px, root.ancho-maximo());
+        root.ancho-favoritos = clamp(root.favoritos_ancho, 240px, clamp(root.width - root.ancho-barra - 500px, 240px, 600px));
+        root.alto-biblioteca = root.lugar-favoritos == 0 ? clamp(root.biblioteca_alto, 150px, max(150px, root.height - 156px)) : root.height - 34px;
+        root.ventana_estrecha = root.width - root.ancho-barra - (root.lugar-favoritos == 0 ? 0px : root.ancho-favoritos) < 740px;
+    }
+    pure function ancho-maximo() -> length {
+        return root.lugar-favoritos == 0 ? clamp(root.width - 540px, 320px, 700px) : clamp(root.width - 740px, 300px, 700px);
+    }
+    changed favoritos_lugar => { root.limitar_barra(); }
+    changed favoritos_ancho => { root.limitar_barra(); }
     changed width => { root.limitar_barra(); }
     changed height => { root.limitar_barra(); }
     changed barra_ancho => { root.limitar_barra(); }
@@ -1291,198 +1322,17 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                         }
                     }
 
-                    // ── SECCIÓN FAVORITOS ───────────────────────
-                    favoritos := Rectangle {
-                        // La previsualización llena como máximo este recuadro, menos su título.
-                        property <length> maximo-previa: max(90px, self.height - 32px);
-                        property <length> alto-previa: clamp(root.previa_alto, 90px, self.maximo-previa);
-                        min-height: 122px;
-                        vertical-stretch: 1; background: Theme.surface_sidebar;
-                        border-width: 0px; border-color: Theme.border_subtle;
-
-                        Rectangle {
-                        y: 0px; height: parent.height - (root.previa-anclada ? favoritos.alto-previa : 0px);
-                        VerticalLayout {
-                            // Encabezado favoritos
-                            Rectangle {
-                                height: 32px;
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 8px;
-                                    padding-top: 5px; padding-bottom: 5px; spacing: 3px;
-                                    Text { text: "FAVORITOS"; color: Theme.warning; font-size: 11px; font-weight: Theme.font_weight_body; letter-spacing: 0.8px; vertical-alignment: center; horizontal-stretch: 1; }
-                                    FavoriteTab {
-                                        min-width: 62px;
-                                        text: "Cantos";
-                                        count: root.favoritos_cantos.length;
-                                        active: root.favoritos_tab == "cantos";
-                                        clicked => { root.favoritos_tab = "cantos"; }
-                                    }
-                                    FavoriteTab {
-                                        min-width: 58px;
-                                        text: "Biblia";
-                                        count: root.favoritos_biblia.length;
-                                        active: root.favoritos_tab == "biblia";
-                                        clicked => { root.favoritos_tab = "biblia"; }
-                                    }
-                                }
-                                Rectangle { y: parent.height - 1px; height: 1px; background: transparent; }
-                            }
-
-                            // Lista de favoritos
-                            Rectangle {
-                                vertical-stretch: 1; clip: true;
-                                if (root.favoritos_visibles.length == 0 && root.atajos_pdf.length == 0) : Text {
-                                    text: root.favoritos_tab == "cantos" ? "Pulsa la estrella (☆) en un canto\npara agregarlo a esta lista" : "Pulsa la estrella (☆) en un versículo\npara agregarlo a esta lista";
-                                    color: Theme.text_muted; font-size: 11px; font-weight: Theme.font_weight_body;
-                                    horizontal-alignment: center; vertical-alignment: center;
-                                    wrap: word-wrap; width: 100%; height: 100%;
-                                }
-                                if (root.favoritos_visibles.length > 0 || root.atajos_pdf.length > 0) : ScrollView {
-                                    VerticalLayout {
-                                        padding: 4px; spacing: 0px; alignment: start;
-                                        // Atajos: última página proyectada de cada PDF.
-                                        for atajo in root.atajos_pdf : fila-atajo := Rectangle {
-                                            height: 34px; border-radius: 4px;
-                                            property <bool> en-vivo: atajo.pdf == root.pdf_en_vivo;
-                                            background: toque-atajo.has-hover ? Theme.accent_soft : transparent;
-                                            toque-atajo := TouchArea { clicked => { root.abrir_atajo_pdf(atajo.pdf, false); } }
-                                            HorizontalLayout {
-                                                padding-left: 9px; padding-right: 9px; spacing: 8px;
-                                                VerticalLayout {
-                                                    alignment: center;
-                                                    Rectangle {
-                                                        width: 40px; height: 18px; border-radius: 3px;
-                                                        background: fila-atajo.en-vivo ? Theme.danger_fill : Theme.accent_fill;
-                                                        Text { text: "PDF"; color: Theme.text_on_accent; font-size: 10px; font-weight: Theme.font_weight_body; horizontal-alignment: center; vertical-alignment: center; }
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "Pág. " + (atajo.pagina + 1) + " · " + atajo.nombre;
-                                                    color: toque-atajo.has-hover ? Theme.accent : Theme.text_secondary;
-                                                    font-size: 12px; font-weight: Theme.font_weight_body;
-                                                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
-                                                }
-                                                BotonFila { text: "Proyectar"; width: 54px; resalte: Theme.danger; clicked => { root.abrir_atajo_pdf(atajo.pdf, true); } }
-                                                BotonFila { text: "Quitar"; width: 40px; resalte: Theme.danger; clicked => { root.quitar_atajo_pdf(atajo.pdf); } }
-                                            }
-                                        }
-                                        for fav[idx] in root.favoritos_visibles : Rectangle {
-                                            height: 34px; border-radius: 4px;
-                                            background: touch-fav.has-hover ? Theme.warning_soft : transparent;
-                                            touch-fav := TouchArea {
-                                                clicked => { 
-                                                    root.scroll_to_y = 0px;
-                                                    root.abrir_favorito(fav, false);
-                                                }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 9px; padding-right: 9px; spacing: 8px;
-                                                Text {
-                                                    text: (idx + 1) + ".";
-                                                    min-width: 18px;
-                                                    color: Theme.text_muted; font-size: 11px;
-                                                    vertical-alignment: center;
-                                                }
-                                                // Etiqueta tipo / versión
-                                                Rectangle {
-                                                    width: fav.tipo == "canto" ? 44px : 48px; height: 18px; border-radius: 3px;
-                                                    background: fav.tipo == "canto" ? Theme.accent_soft : Theme.warning_soft;
-                                                    Text {
-                                                        text: fav.tipo == "canto" ? "CANTO" : (fav.version != "" ? fav.version : "BIBLIA");
-                                                        color: (fav.tipo == "canto" ? Theme.accent : Theme.warning);
-                                                        font-size: 10px; font-weight: Theme.font_weight_body;
-                                                        horizontal-alignment: center; vertical-alignment: center;
-                                                        width: 100%; height: 100%;
-                                                    }
-                                                }
-                                                // Título / Referencia
-                                                Text {
-                                                    text: fav.referencia != "" ? fav.referencia : fav.titulo;
-                                                    color: (touch-fav.has-hover ? Theme.warning : Theme.text_secondary);
-                                                    font-size: 12px; font-weight: Theme.font_weight_body;
-                                                    vertical-alignment: center; horizontal-stretch: 1;
-                                                    overflow: elide;
-                                                }
-                                                // Previsualizar en la biblioteca sin enviar al proyector
-                                                Rectangle {
-                                                    width: 36px; height: 20px; border-radius: 4px;
-                                                    background: prev-fav.has-hover ? Theme.accent_soft : Theme.surface_card;
-                                                    border-width: 1px;
-                                                    border-color: prev-fav.has-hover ? Theme.accent : transparent;
-                                                    prev-fav := TouchArea {
-                                                        clicked => { root.abrir_favorito(fav, true); }
-                                                    }
-                                                    Text {
-                                                        text: "Prev";
-                                                        color: prev-fav.has-hover ? Theme.accent : Theme.text_secondary;
-                                                        font-size: 10px; font-weight: Theme.font_weight_body;
-                                                        horizontal-alignment: center; vertical-alignment: center;
-                                                    }
-                                                }
-                                                // Botón quitar
-                                                Rectangle {
-                                                    width: 40px; height: 20px; border-radius: 4px;
-                                                    background: del-fav.has-hover ? Theme.danger_soft : Theme.surface_card;
-                                                    border-width: 1px;
-                                                    border-color: del-fav.has-hover ? Theme.danger : transparent;
-                                                    del-fav := TouchArea {
-                                                        clicked => {
-                                                            root.eliminar_favorito(fav);
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "Quitar";
-                                                        color: (del-fav.has-hover ? Theme.danger : Theme.text_muted);
-                                                        font-size: 10px; font-weight: Theme.font_weight_body;
-                                                        horizontal-alignment: center; vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Rectangle { height: 1px; background: transparent; }
-                                    }
-                                }
-                            }
-                        }
-                        }
-                        Rectangle { y: 0px; height: 1px; width: 100%; background: Theme.separator_main; }
-
-                        // ── PREVISUALIZACIÓN ANCLADA ──
-                        if (root.previa-anclada) : PanelPrevia {
-                            y: parent.height - self.height; height: favoritos.alto-previa;
-                            contenido: root.previa; video: root.previa_video; proyector-abierto: root.proyector_abierto; hay-video-vivo: root.is_video_projecting;
-                            cambiar-anclaje => { root.previa_flotante = true; }
-                            cerrar => { root.previa_oculta = true; }
-                            Rectangle { y: 0px; height: 1px; background: Theme.separator_main; }
-                            // Borde superior: arrastrar para cambiar el tamaño.
-                            tirador := TouchArea {
-                                y: -3px; height: 8px;
-                                mouse-cursor: ns-resize;
-                                moved => { root.previa_alto = clamp(favoritos.alto-previa - (self.mouse-y - self.pressed-y), 90px, favoritos.maximo-previa); }
-                                pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.previa_cambiada(); } }
-                                Rectangle { y: 2px; height: 2px; background: tirador.has-hover || tirador.pressed ? Theme.accent : transparent; }
-                            }
-                        }
-                        // Borde superior: arrastrar reparte el alto con la lista de arriba.
-                        tirador-alto := TouchArea {
-                            y: -4px; height: 9px;
-                            mouse-cursor: ns-resize;
-                            moved => { root.biblioteca_alto = clamp(root.alto-biblioteca + self.mouse-y - self.pressed-y, 150px, max(150px, root.height - 156px)); }
-                            double-clicked => { root.biblioteca_alto = 370px; root.barra_cambiada(); }
-                            pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.barra_cambiada(); } }
-                            Rectangle { y: 3px; height: 2px; background: tirador-alto.has-hover || tirador-alto.pressed ? Theme.accent : transparent; }
-                            Rectangle {
-                                y: 3px; width: 28px; height: 3px; border-radius: 1.5px;
-                                background: tirador-alto.has-hover || tirador-alto.pressed ? Theme.accent : Theme.text_muted;
-                            }
-                        }
-                    }
+                    // Lugar de favoritos cuando está debajo de la biblioteca.
+                    Rectangle { vertical-stretch: 1; }
                 }
                 Rectangle {
                     x: parent.width - 1px; width: 1px; height: 100%;
                     background: Theme.separator_main;
                 }
             }
+
+            // Columna de favoritos, junto a la biblioteca.
+            Rectangle { width: root.lugar-favoritos == 1 ? root.ancho-favoritos : 0px; }
 
             // ╔══════════════════════════════════════════════╗
             // ║  COLUMNA 2: PANEL CENTRAL                    ║
@@ -1597,12 +1447,7 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                                                 root.mostrar_menu_live = true;
                                                 return;
                                             }
-                                            root.abrir_proyector();
-                                            if (root.default_bg_type == "imagen" && root.default_bg_idx >= 0 && root.default_bg_idx < root.multimedia_items.length) {
-                                                root.proyectar_multimedia(root.default_bg_idx);
-                                            } else if (root.default_bg_type == "video" && root.default_bg_idx >= 0 && root.default_bg_idx < root.video_items.length) {
-                                                root.proyectar_video(root.default_bg_idx);
-                                            }
+                                            root.abrir_live();
                                         }
                                     }
 
@@ -2123,16 +1968,286 @@ in property <[VideoGaleriaItem]> cantos_video_gallery: [];
                     }
                 }
             }
+
+            // Columna de favoritos, en el extremo derecho.
+            Rectangle { width: root.lugar-favoritos == 2 ? root.ancho-favoritos : 0px; }
+        }
+
+        // ── FAVORITOS Y PREVISUALIZACIÓN ANCLADA (se pueden cambiar de lugar) ───────────────────────
+        favoritos := Rectangle {
+            // La previsualización llena como máximo este recuadro, menos su título.
+            property <length> maximo-previa: max(90px, self.height - self.alto-cabecera);
+            property <length> alto-previa: clamp(root.previa_alto, 90px, self.maximo-previa);
+            property <length> alto-cabecera: root.lugar-favoritos == 0 ? 32px : 36px;
+            x: root.x-zona(root.lugar-favoritos);
+            y: root.lugar-favoritos == 0 ? 34px + root.alto-biblioteca : 0px;
+            width: root.lugar-favoritos == 0 ? root.ancho-barra : root.ancho-favoritos;
+            height: parent.height - self.y;
+            background: Theme.surface_sidebar;
+            border-width: 0px; border-color: Theme.border_subtle;
+
+            Rectangle {
+            y: 0px; height: parent.height - (root.previa-anclada ? favoritos.alto-previa : 0px);
+            VerticalLayout {
+                // Encabezado favoritos
+                Rectangle {
+                    height: favoritos.alto-cabecera;
+                    background: root.lugar-favoritos == 0 ? transparent : Theme.surface_topbar;
+                    // Sostener y arrastrar el título lleva el panel a otro lugar.
+                    agarre := TouchArea {
+                        mouse-cursor: move;
+                        moved => {
+                            if (root.moviendo-favoritos || abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px) {
+                                root.arrastre-x = self.absolute-position.x + self.mouse-x;
+                                root.arrastre-y = self.absolute-position.y + self.mouse-y;
+                                root.moviendo-favoritos = true;
+                            }
+                        }
+                        double-clicked => { root.favoritos_lugar = 0; root.barra_cambiada(); }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.up && root.moviendo-favoritos) {
+                                root.moviendo-favoritos = false;
+                                if (root.cabe-aparte) { root.favoritos_lugar = root.zona-destino; root.barra_cambiada(); }
+                            }
+                            if (e.kind == PointerEventKind.cancel) { root.moviendo-favoritos = false; }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 8px;
+                        padding-top: (favoritos.alto-cabecera - 22px) / 2; padding-bottom: self.padding-top; spacing: 3px;
+                            VerticalLayout {
+                                alignment: center; padding-right: 5px;
+                                Rectangle {
+                                    width: 8px; height: 14px;
+                                    for i in 6 : Rectangle {
+                                        x: mod(i, 2) * 5px; y: floor(i / 2) * 5px + 1px; width: 2px; height: 2px;
+                                        background: agarre.has-hover ? Theme.accent : Theme.text_muted;
+                                    }
+                                }
+                            }
+                        Text { text: "FAVORITOS"; color: Theme.warning; font-size: 11px; font-weight: Theme.font_weight_body; letter-spacing: 0.8px; vertical-alignment: center; horizontal-stretch: 1; }
+                        FavoriteTab {
+                            min-width: 62px;
+                            text: "Cantos";
+                            count: root.favoritos_cantos.length;
+                            active: root.favoritos_tab == "cantos";
+                            clicked => { root.favoritos_tab = "cantos"; }
+                        }
+                        FavoriteTab {
+                            min-width: 58px;
+                            text: "Biblia";
+                            count: root.favoritos_biblia.length;
+                            active: root.favoritos_tab == "biblia";
+                            clicked => { root.favoritos_tab = "biblia"; }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: transparent; }
+                }
+
+                // Lista de favoritos
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    if (root.favoritos_visibles.length == 0 && root.atajos_pdf.length == 0) : Text {
+                        text: root.favoritos_tab == "cantos" ? "Pulsa la estrella (☆) en un canto\npara agregarlo a esta lista" : "Pulsa la estrella (☆) en un versículo\npara agregarlo a esta lista";
+                        color: Theme.text_muted; font-size: 11px; font-weight: Theme.font_weight_body;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        wrap: word-wrap; width: 100%; height: 100%;
+                    }
+                    if (root.favoritos_visibles.length > 0 || root.atajos_pdf.length > 0) : ScrollView {
+                        VerticalLayout {
+                            padding: 4px; spacing: 0px; alignment: start;
+                            // Atajos: última página proyectada de cada PDF.
+                            for atajo in root.atajos_pdf : fila-atajo := Rectangle {
+                                height: 34px; border-radius: 4px;
+                                property <bool> en-vivo: atajo.pdf == root.pdf_en_vivo;
+                                background: toque-atajo.has-hover ? Theme.accent_soft : transparent;
+                                toque-atajo := TouchArea { clicked => { root.abrir_atajo_pdf(atajo.pdf, false); } }
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px; spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 40px; height: 18px; border-radius: 3px;
+                                            background: fila-atajo.en-vivo ? Theme.danger_fill : Theme.accent_fill;
+                                            Text { text: "PDF"; color: Theme.text_on_accent; font-size: 10px; font-weight: Theme.font_weight_body; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                    }
+                                    Text {
+                                        text: "Pág. " + (atajo.pagina + 1) + " · " + atajo.nombre;
+                                        color: toque-atajo.has-hover ? Theme.accent : Theme.text_secondary;
+                                        font-size: 12px; font-weight: Theme.font_weight_body;
+                                        vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                                    }
+                                    BotonFila { text: "Proyectar"; width: 54px; resalte: Theme.danger; clicked => { root.abrir_atajo_pdf(atajo.pdf, true); } }
+                                    BotonFila { text: "Quitar"; width: 40px; resalte: Theme.danger; clicked => { root.quitar_atajo_pdf(atajo.pdf); } }
+                                }
+                            }
+                            for fav[idx] in root.favoritos_visibles : Rectangle {
+                                height: 34px; border-radius: 4px;
+                                background: touch-fav.has-hover ? Theme.warning_soft : transparent;
+                                touch-fav := TouchArea {
+                                    clicked => { 
+                                        root.scroll_to_y = 0px;
+                                        root.abrir_favorito(fav, false);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px; spacing: 8px;
+                                    Text {
+                                        text: (idx + 1) + ".";
+                                        min-width: 18px;
+                                        color: Theme.text_muted; font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                    // Etiqueta tipo / versión
+                                    Rectangle {
+                                        width: fav.tipo == "canto" ? 44px : 48px; height: 18px; border-radius: 3px;
+                                        background: fav.tipo == "canto" ? Theme.accent_soft : Theme.warning_soft;
+                                        Text {
+                                            text: fav.tipo == "canto" ? "CANTO" : (fav.version != "" ? fav.version : "BIBLIA");
+                                            color: (fav.tipo == "canto" ? Theme.accent : Theme.warning);
+                                            font-size: 10px; font-weight: Theme.font_weight_body;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                            width: 100%; height: 100%;
+                                        }
+                                    }
+                                    // Título / Referencia
+                                    Text {
+                                        text: fav.referencia != "" ? fav.referencia : fav.titulo;
+                                        color: (touch-fav.has-hover ? Theme.warning : Theme.text_secondary);
+                                        font-size: 12px; font-weight: Theme.font_weight_body;
+                                        vertical-alignment: center; horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    // Previsualizar en la biblioteca sin enviar al proyector
+                                    Rectangle {
+                                        width: 36px; height: 20px; border-radius: 4px;
+                                        background: prev-fav.has-hover ? Theme.accent_soft : Theme.surface_card;
+                                        border-width: 1px;
+                                        border-color: prev-fav.has-hover ? Theme.accent : transparent;
+                                        prev-fav := TouchArea {
+                                            clicked => { root.abrir_favorito(fav, true); }
+                                        }
+                                        Text {
+                                            text: "Prev";
+                                            color: prev-fav.has-hover ? Theme.accent : Theme.text_secondary;
+                                            font-size: 10px; font-weight: Theme.font_weight_body;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                    // Botón quitar
+                                    Rectangle {
+                                        width: 40px; height: 20px; border-radius: 4px;
+                                        background: del-fav.has-hover ? Theme.danger_soft : Theme.surface_card;
+                                        border-width: 1px;
+                                        border-color: del-fav.has-hover ? Theme.danger : transparent;
+                                        del-fav := TouchArea {
+                                            clicked => {
+                                                root.eliminar_favorito(fav);
+                                            }
+                                        }
+                                        Text {
+                                            text: "Quitar";
+                                            color: (del-fav.has-hover ? Theme.danger : Theme.text_muted);
+                                            font-size: 10px; font-weight: Theme.font_weight_body;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 1px; background: transparent; }
+                        }
+                    }
+                }
+            }
+            }
+            Rectangle { y: 0px; height: 1px; width: 100%; background: Theme.separator_main; }
+
+            // ── PREVISUALIZACIÓN ANCLADA ──
+            if (root.previa-anclada) : PanelPrevia {
+                y: parent.height - self.height; height: favoritos.alto-previa;
+                contenido: root.previa; video: root.previa_video; proyector-abierto: root.proyector_abierto; hay-video-vivo: root.is_video_projecting;
+                cambiar-anclaje => { root.previa_flotante = true; }
+                cerrar => { root.previa_oculta = true; }
+                Rectangle { y: 0px; height: 1px; background: Theme.separator_main; }
+                // Borde superior: arrastrar para cambiar el tamaño.
+                tirador := TouchArea {
+                    y: -3px; height: 8px;
+                    mouse-cursor: ns-resize;
+                    moved => { root.previa_alto = clamp(favoritos.alto-previa - (self.mouse-y - self.pressed-y), 90px, favoritos.maximo-previa); }
+                    pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.previa_cambiada(); } }
+                    Rectangle { y: 2px; height: 2px; background: tirador.has-hover || tirador.pressed ? Theme.accent : transparent; }
+                }
+            }
+            // Borde superior: arrastrar reparte el alto con la lista de arriba.
+            if (root.lugar-favoritos == 0) : tirador-alto := TouchArea {
+                y: -4px; height: 9px;
+                mouse-cursor: ns-resize;
+                moved => { root.biblioteca_alto = clamp(root.alto-biblioteca + self.mouse-y - self.pressed-y, 150px, max(150px, root.height - 156px)); }
+                double-clicked => { root.biblioteca_alto = 370px; root.barra_cambiada(); }
+                pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.barra_cambiada(); } }
+                Rectangle { y: 3px; height: 2px; background: tirador-alto.has-hover || tirador-alto.pressed ? Theme.accent : transparent; }
+                Rectangle {
+                    y: 3px; width: 28px; height: 3px; border-radius: 1.5px;
+                    background: tirador-alto.has-hover || tirador-alto.pressed ? Theme.accent : Theme.text_muted;
+                }
+            }
+            // Separación con la columna vecina.
+            Rectangle {
+                x: root.lugar-favoritos == 2 ? 0px : parent.width - 1px; width: 1px;
+                background: Theme.separator_main;
+            }
+            // Borde libre: ancho del panel cuando está en su propia columna.
+            if (root.lugar-favoritos != 0) : tirador-panel := TouchArea {
+                x: root.lugar-favoritos == 1 ? parent.width - 3px : -3px; y: 36px;
+                width: 6px; height: parent.height - 36px;
+                mouse-cursor: ew-resize;
+                moved => {
+                    root.favoritos_ancho = clamp(root.ancho-favoritos + (root.lugar-favoritos == 1 ? 1 : -1) * (self.mouse-x - self.pressed-x), 240px, clamp(root.width - root.ancho-barra - 500px, 240px, 600px));
+                }
+                double-clicked => { root.favoritos_ancho = 320px; root.barra_cambiada(); }
+                pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.barra_cambiada(); } }
+                Rectangle { x: 2px; width: 2px; background: tirador-panel.has-hover || tirador-panel.pressed ? Theme.accent : transparent; }
+            }
         }
 
         // Borde derecho de la barra lateral: arrastrar cambia su ancho.
         tirador-ancho := TouchArea {
             x: root.ancho-barra - 3px; y: 36px; width: 6px; height: parent.height - 36px;
             mouse-cursor: ew-resize;
-            moved => { root.barra_ancho = clamp(root.ancho-barra + self.mouse-x - self.pressed-x, 300px, clamp(root.width - 540px, 320px, 700px)); }
+            moved => { root.barra_ancho = clamp(root.ancho-barra + self.mouse-x - self.pressed-x, 300px, root.ancho-maximo()); }
             double-clicked => { root.barra_ancho = 320px; root.barra_cambiada(); }
             pointer-event(e) => { if (e.kind == PointerEventKind.up) { root.barra_cambiada(); } }
             Rectangle { x: 2px; width: 2px; background: tirador-ancho.has-hover || tirador-ancho.pressed ? Theme.accent : transparent; }
+        }
+
+        // Mientras se arrastra: dónde quedaría y el recuadro que sigue al cursor.
+        if (root.moviendo-favoritos) : Rectangle {
+            if (root.cabe-aparte) : Rectangle {
+                x: root.zona-destino == 2 ? parent.width - self.width : root.x-zona(root.zona-destino);
+                y: root.zona-destino == 0 ? parent.height * 0.5 : 0px;
+                width: root.zona-destino == 0 ? root.ancho-barra : clamp(root.favoritos_ancho, 240px, 600px);
+                height: parent.height - self.y;
+                background: Theme.accent_fill.with-alpha(0.28);
+                border-width: 2px; border-color: Theme.accent;
+            }
+            Rectangle {
+                x: clamp(root.arrastre-x - 24px, 0px, parent.width - self.width);
+                y: clamp(root.arrastre-y - 16px, 0px, parent.height - self.height);
+                width: 270px; height: 64px;
+                border-radius: Theme.radius_surface; border-width: 1px; border-color: Theme.accent;
+                background: Theme.surface_topbar;
+                drop-shadow-blur: 14px; drop-shadow-color: Theme.media_overlay;
+                VerticalLayout {
+                    padding: 10px; padding-left: 14px; alignment: center; spacing: 4px;
+                    Text { text: root.previa-anclada ? "Favoritos y previsualización" : "Favoritos"; color: Theme.text_primary; font-size: 13px; font-weight: Theme.font_weight_heading; overflow: elide; }
+                    Text {
+                        text: !root.cabe-aparte ? "Agranda la ventana para moverlo"
+                            : (root.zona-destino == 0 ? "Debajo de la lista" : (root.zona-destino == 1 ? "Al lado de la lista" : "En el extremo derecho"));
+                        color: Theme.text_secondary; font-size: 11px; overflow: elide;
+                    }
+                }
+            }
         }
     }
 
@@ -3349,7 +3464,7 @@ if (root.mostrar_acerca_de) : CierreConEscape {
                             }
                             if (root.auto_proyectar_inicio) : Text { text: "✓"; color: Theme.text_on_accent; font-size: 13px; font-weight: Theme.font_weight_heading; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
                         }
-                        Text { text: "Abrir proyector automáticamente al iniciar"; color: Theme.text_secondary; font-size: 12px; font-weight: Theme.font_weight_body; vertical-alignment: center; }
+                        Text { text: "Al iniciar, abrir la segunda pantalla con lo marcado en «Al abrir LIVE»"; color: Theme.text_secondary; font-size: 12px; font-weight: Theme.font_weight_body; vertical-alignment: center; }
                     }
                 }
 
